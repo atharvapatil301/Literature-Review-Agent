@@ -1,0 +1,179 @@
+"""Shared data contracts for the Writer agent.
+
+Everything that crosses an agent boundary is defined here, so the Reader,
+Writer and Citation checker all import the same definitions.
+
+Three groups of models:
+  1. Inputs the Writer reads (from the Planner and Reader).
+  2. What the LLM is asked to produce (LLMDraft) - no IDs, no evidence map.
+  3. What the Writer hands on (Draft) and what the checker sends back.
+"""
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+ClaimType = Literal["claim", "transition"]
+SupportLabel = Literal["supported", "partial", "unsupported"]
+
+
+# ---------------------------------------------------------------------------
+# 1. Inputs
+# ---------------------------------------------------------------------------
+
+class SubQuestion(BaseModel):
+    """Produced by the Planner."""
+    sq_id: str
+    text: str
+
+
+class EvidenceSpan(BaseModel):
+    """Produced by the Reader. One passage from one paper."""
+    corpus_id: str
+    title: str
+    section: Optional[str] = None
+    text: str
+    offsets: tuple[int, int]
+    sq_id: str  # the sub-question this span was retrieved for
+
+
+class PackedSpan(BaseModel):
+    """An EvidenceSpan after packing: deduplicated and given a short local ID."""
+    eid: str  # "E1", "E2", ...
+    corpus_id: str
+    title: str
+    section: Optional[str] = None
+    text: str
+    offsets: tuple[int, int]
+    sq_ids: list[str]  # first entry is the primary sub-question
+
+
+class PackedEvidence(BaseModel):
+    spans: list[PackedSpan]
+    gaps: list[str] = Field(default_factory=list)  # sq_ids left with no evidence
+    dropped_duplicates: int = 0
+    dropped_for_budget: int = 0
+    est_tokens: int = 0
+
+    @property
+    def by_eid(self) -> dict[str, PackedSpan]:
+        return {s.eid: s for s in self.spans}
+
+
+# ---------------------------------------------------------------------------
+# 2. What the LLM returns (structured output schema)
+# ---------------------------------------------------------------------------
+
+class LLMClaim(BaseModel):
+    text: str = Field(description="Exactly one sentence.")
+    type: ClaimType = Field(
+        description="'claim' if the sentence states a fact from the literature; "
+                    "'transition' if it only frames or connects and states no fact."
+    )
+    evidence_ids: list[str] = Field(
+        default_factory=list,
+        description="IDs from the evidence block (e.g. 'E3') that support this sentence.",
+    )
+
+
+class LLMSection(BaseModel):
+    title: str
+    sq_ids: list[str] = Field(description="Sub-question IDs this section answers.")
+    claims: list[LLMClaim]
+
+
+class LLMDraft(BaseModel):
+    sections: list[LLMSection]
+    gaps: list[str] = Field(
+        default_factory=list,
+        description="Aspects of the question the evidence does not cover.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Writer output (the contract with the Citation checker)
+# ---------------------------------------------------------------------------
+
+class Usage(BaseModel):
+    input_tokens: int = 0
+    output_tokens: int = 0
+    latency_s: float = 0.0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+
+class Claim(BaseModel):
+    claim_id: str  # "C1", "C2", ...
+    text: str
+    type: ClaimType
+    evidence_ids: list[str]
+
+
+class Section(BaseModel):
+    section_id: str  # "S1", "S2", ...
+    title: str
+    sq_ids: list[str]
+    claims: list[Claim]
+
+
+class EvidenceRef(BaseModel):
+    """Resolved evidence for one E-ID, so the checker needs no extra lookup."""
+    corpus_id: str
+    title: str
+    section: Optional[str] = None
+    offsets: tuple[int, int]
+    text: str
+
+
+class DroppedCitation(BaseModel):
+    claim_id: str
+    evidence_id: str  # the ID the LLM wrote that did not resolve
+
+
+class ValidationReport(BaseModel):
+    raw_citation_count: int = 0  # citations in the raw LLM output
+    dropped_ids: list[DroppedCitation] = Field(default_factory=list)
+    uncited_claims: list[str] = Field(default_factory=list)  # claim_ids
+    reclassified_transitions: list[str] = Field(default_factory=list)
+    invalid_reference_rate: float = 0.0  # computed on the RAW output
+
+
+class Draft(BaseModel):
+    query_id: str
+    revision: int  # 0 = first draft, 1 = after the single revision
+    sections: list[Section]
+    evidence: dict[str, EvidenceRef]  # only E-IDs that are actually cited
+    gaps: list[str] = Field(default_factory=list)
+    validation: ValidationReport
+    usage: Usage
+
+    def all_claims(self) -> list[Claim]:
+        return [c for s in self.sections for c in s.claims]
+
+
+# ---------------------------------------------------------------------------
+# Citation checker output (owned by the checker, defined here so both sides agree)
+# ---------------------------------------------------------------------------
+
+class CitationCheck(BaseModel):
+    evidence_id: str
+    label: SupportLabel
+
+
+class CheckResult(BaseModel):
+    claim_id: str
+    label: SupportLabel  # do all cited spans together support the claim?
+    per_citation: list[CitationCheck] = Field(default_factory=list)
+    rationale: str = ""
+
+
+class CheckReport(BaseModel):
+    query_id: str
+    revision: int
+    check_results: list[CheckResult]
+    usage: Usage = Field(default_factory=Usage)
+
+    def flagged(self) -> list[CheckResult]:
+        return [r for r in self.check_results if r.label != "supported"]

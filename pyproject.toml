@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "litreview"
+version = "0.1.0"
+description = "Multi-agent literature-review assistant with knowledge-graph retrieval (Group 13)"
+requires-python = ">=3.10"
+dependencies = [
+    "langgraph>=0.2",
+    "pydantic>=2.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
