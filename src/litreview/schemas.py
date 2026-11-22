@@ -85,9 +85,10 @@ class LLMSection(BaseModel):
 class LLMDraft(BaseModel):
     sections: list[LLMSection]
     gaps: list[str] = Field(
-        default_factory=list,
-        description="Aspects of the question the evidence does not cover.",
-    )
+    default_factory=list,
+    description="Aspects of the question the evidence does not cover. "
+                "Start each note with the sub-question ID, e.g. 'SQ3: ...'.",
+)
 
 
 # ---------------------------------------------------------------------------

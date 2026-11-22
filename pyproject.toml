@@ -9,11 +9,16 @@ description = "Multi-agent literature-review assistant with knowledge-graph retr
 requires-python = ">=3.10"
 dependencies = [
     "langgraph>=0.2",
+    "langchain>=0.3",
     "pydantic>=2.5",
+    "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+anthropic = ["langchain-anthropic"]
+openai = ["langchain-openai"]
+google = ["langchain-google-genai"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

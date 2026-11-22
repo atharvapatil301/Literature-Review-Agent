@@ -4,7 +4,7 @@
     git clone <repo-url> && cd <repo>
     python -m venv .venv
     source .venv/bin/activate        # Windows: .venv\Scripts\activate
-    pip install -e ".[dev]"
+    pip install -e ".[dev,anthropic]"   # or [dev,openai]
     python -m pytest -v
 
 ## Layout
@@ -25,7 +25,7 @@
 ## Status
 | Component | Owner | Status |
 |---|---|---|
-| Writer | (your name) | skeleton + tests; real LLM generator next |
+| Writer | (your name) | LLM generator done; revision mode next |
 | Citation checker | | not started |
 | Knowledge graph | | not started |
 | Planner / Search / Reader / pipeline graph | unassigned | not started |

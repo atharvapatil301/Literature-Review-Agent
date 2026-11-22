@@ -66,3 +66,9 @@ def test_claim_ids_unique_across_sections_and_empty_sections_dropped():
 def test_packer_gaps_added_to_draft_gaps():
     d = _validate([LLMClaim(text="A.", type="claim", evidence_ids=["E1"])])
     assert any("SQ3" in g for g in d.gaps)
+
+
+def test_llm_gap_with_sq_id_not_duplicated():
+    d = _validate([LLMClaim(text="A.", type="claim", evidence_ids=["E1"])],
+                  gaps=["SQ3: no evidence on self-consistency checks."])
+    assert len([g for g in d.gaps if "SQ3" in g]) == 1
