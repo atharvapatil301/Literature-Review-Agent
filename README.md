@@ -4,7 +4,7 @@
     git clone <repo-url> && cd <repo>
     python -m venv .venv
     source .venv/bin/activate        # Windows: .venv\Scripts\activate
-    pip install -e ".[dev]"
+    pip install -e ".[dev,anthropic]"   # or [dev,openai]
     python -m pytest -v
 
 ## Layout
@@ -21,11 +21,3 @@
 - Never push to main. Work on a branch, open a pull request, get one review.
 - Any change to schemas.py or state.py needs a review from everyone it affects.
 - Put API keys in .env (see .env.example). Never commit keys or data files.
-
-## Status
-| Component | Owner | Status |
-|---|---|---|
-| Writer | (your name) | skeleton + tests; real LLM generator next |
-| Citation checker | | not started |
-| Knowledge graph | | not started |
-| Planner / Search / Reader / pipeline graph | unassigned | not started |
