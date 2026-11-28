@@ -1,0 +1,19 @@
+claim,span,gold_label,category
+Retrieval augmentation reduced fabricated references.,"With retrieval augmentation, the share of fabricated references fell from 31% to 9%.",supported,paraphrase
+The study used 5-fold cross-validation.,All results are averaged over five cross-validation folds.,supported,paraphrase
+Adding the contrastive loss gave a small gain in recall@10.,The contrastive loss increased recall@10 by 0.8 points (63.1 to 63.9).,supported,entailed
+The corpus spans papers published between 2015 and 2022.,We collected papers published from 2015 through 2022 from three preprint servers.,supported,paraphrase
+Quantisation to 4 bits cost less than one point of accuracy.,4-bit quantisation reduced accuracy from 78.4 to 77.9.,supported,entailed-number
+Longer prompts did not improve the summarizer.,Extending the prompt with additional instructions yielded no improvement in summary quality (ROUGE-L 38.2 vs 38.3).,supported,paraphrase
+Model D is state of the art on all reading-comprehension benchmarks.,Model D sets a new state of the art on SQuAD-Mock.,partial,overgeneralise
+Distillation preserves 99% of teacher accuracy.,The distilled student retained 93% of the teacher's accuracy.,partial,number
+Re-ranking with an LLM improves retrieval.,"Initial experiments indicate that LLM re-ranking might improve retrieval, but results varied widely across seeds.",partial,dropped-hedge
+The approach reduces both cost and carbon emissions.,The approach lowered inference cost by 40%.,partial,multi-part
+Curriculum learning causes faster convergence.,"Runs using curriculum learning tended to converge faster, though we did not control for learning-rate schedules.",partial,causal
+Every participant found the tool useful.,Most participants (14 of 16) rated the tool as useful.,partial,overgeneralise
+The model was trained with reinforcement learning from human feedback.,The model was trained with supervised fine-tuning on 50k instructions.,unsupported,contradiction
+Retrieval latency increased with index size.,Retrieval latency remained roughly constant as the index grew from 1M to 10M documents.,unsupported,contradiction
+The authors released their code publicly.,Hyperparameters are listed in Appendix B.,unsupported,off-topic
+Sparse attention improved translation quality.,Sparse attention reduced memory usage by 35% during training.,unsupported,off-target
+The evaluation covered 12 languages.,We evaluate on English and German.,unsupported,contradiction
+Paraphrasing attacks fooled the detector in most cases.,"The detector remained robust to paraphrasing attacks, flagging 88% of paraphrased texts.",unsupported,contradiction

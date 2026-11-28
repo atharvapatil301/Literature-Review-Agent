@@ -12,10 +12,11 @@
         schemas.py     shared data contracts (change only via a reviewed PR)
         state.py       shared LangGraph pipeline state (proposal)
         writer/        Writer agent
-        checker/       Citation checker (to be added)
+        checker/       Citation checker (see src/litreview/checker/README.md)
         kg/            Graph agent (to be added); reads the graph kg_builder builds
     tests/
         writer/        one test folder per component
+        checker/
     kg_builder/        offline S2ORC -> Neo4j graph builder; separate uv project
                        (Python 3.12, CUDA GPU), see kg_builder/README.md
 
