@@ -14,8 +14,12 @@ import os
 from typing import Optional
 
 
-def get_chat_model(model: Optional[str] = None, temperature: Optional[float] = None):
-    """Return a LangChain chat model. Arguments override the .env settings."""
+def get_chat_model(model: Optional[str] = None, temperature: Optional[float] = None, **model_kwargs):
+    """Return a LangChain chat model. Arguments override the .env settings.
+
+    model_kwargs are passed to init_chat_model, e.g. reasoning=False (Ollama) or
+    thinking_budget=0 (Gemini) to switch off thinking.
+    """
     from dotenv import load_dotenv
     from langchain.chat_models import init_chat_model
 
@@ -27,7 +31,7 @@ def get_chat_model(model: Optional[str] = None, temperature: Optional[float] = N
             "e.g. LITREVIEW_MODEL=anthropic:claude-sonnet-5-5"
         )
 
-    kwargs = {}
+    kwargs = dict(model_kwargs)
     if temperature is None:
         env_temp = os.getenv("LITREVIEW_TEMPERATURE", "").strip()
         temperature = float(env_temp) if env_temp else None
