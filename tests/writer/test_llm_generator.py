@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from litreview.schemas import LLMClaim, LLMDraft, LLMSection
+from litreview.schemas import LLMClaim, LLMDraft, LLMRevision, LLMSection
 from litreview.writer.graph import build_writer_graph
 from litreview.writer.llm_generator import WRITER_ERROR_PREFIX, make_llm_generator
 
@@ -19,18 +19,28 @@ class FakeChatModel:
     def __init__(self, results):
         self.results = list(results)  # each: LLMDraft (success) or str (parse error)
         self.calls = []
+        self.schemas = []
 
     def with_structured_output(self, schema, include_raw=False):
-        assert schema is LLMDraft and include_raw
-        return self
+        assert schema in (LLMDraft, LLMRevision) and include_raw
+        return _Bound(self, schema)
 
-    def invoke(self, messages):
+    def invoke(self, messages, schema=None):
         self.calls.append(messages)
+        self.schemas.append(schema)
         r = self.results.pop(0)
         raw = SimpleNamespace(usage_metadata={"input_tokens": 100, "output_tokens": 20})
-        if isinstance(r, LLMDraft):
+        if isinstance(r, (LLMDraft, LLMRevision)):
             return {"raw": raw, "parsed": r, "parsing_error": None}
         return {"raw": raw, "parsed": None, "parsing_error": ValueError(r)}
+
+
+class _Bound:
+    def __init__(self, model, schema):
+        self.model, self.schema = model, schema
+
+    def invoke(self, messages):
+        return self.model.invoke(messages, schema=self.schema)
 
 
 STATE = {"query_id": QUERY_ID, "query": QUERY, "sub_questions": SUB_QUESTIONS,
