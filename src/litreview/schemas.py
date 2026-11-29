@@ -85,10 +85,39 @@ class LLMSection(BaseModel):
 class LLMDraft(BaseModel):
     sections: list[LLMSection]
     gaps: list[str] = Field(
-    default_factory=list,
-    description="Aspects of the question the evidence does not cover. "
-                "Start each note with the sub-question ID, e.g. 'SQ3: ...'.",
-)
+        default_factory=list,
+        description="Aspects of the question the evidence does not cover. "
+                    "Start each note with the sub-question ID, e.g. 'SQ3: ...'.",
+    )
+
+
+class LLMClaimRevision(BaseModel):
+    claim_id: str = Field(description="ID of a FLAGGED claim, e.g. 'C7'.")
+    action: Literal["revise", "delete"] = Field(
+        description="'revise' to rewrite and/or re-cite the claim; "
+                    "'delete' if no passage supports it."
+    )
+    text: str = Field(
+        default="",
+        description="The new sentence (revise only). Leave empty to keep the "
+                    "old wording and change only the citations.",
+    )
+    type: ClaimType = "claim"
+    evidence_ids: list[str] = Field(
+        default_factory=list,
+        description="Evidence IDs supporting the revised sentence (revise only).",
+    )
+
+
+class LLMRevision(BaseModel):
+    revisions: list[LLMClaimRevision] = Field(
+        description="Exactly one entry per flagged claim. No entries for other claims."
+    )
+    gaps: list[str] = Field(
+        default_factory=list,
+        description="New gaps created by deletions. Start each note with the "
+                    "sub-question ID, e.g. 'SQ3: ...'.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +170,15 @@ class ValidationReport(BaseModel):
     invalid_reference_rate: float = 0.0  # computed on the RAW output
 
 
+class RevisionReport(BaseModel):
+    """What the revision pass did. Only present on revision >= 1."""
+    flagged: list[str] = Field(default_factory=list)    # claim_ids sent for revision
+    revised: list[str] = Field(default_factory=list)
+    deleted: list[str] = Field(default_factory=list)
+    unrevised: list[str] = Field(default_factory=list)  # flagged, but LLM returned nothing
+    ignored: list[str] = Field(default_factory=list)    # LLM tried to edit unflagged claims
+
+
 class Draft(BaseModel):
     query_id: str
     revision: int  # 0 = first draft, 1 = after the single revision
@@ -148,7 +186,8 @@ class Draft(BaseModel):
     evidence: dict[str, EvidenceRef]  # only E-IDs that are actually cited
     gaps: list[str] = Field(default_factory=list)
     validation: ValidationReport
-    usage: Usage
+    usage: Usage  # this pass only (round 0, or the revision call)
+    revision_report: Optional[RevisionReport] = None
 
     def all_claims(self) -> list[Claim]:
         return [c for s in self.sections for c in s.claims]

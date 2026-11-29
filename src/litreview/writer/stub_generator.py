@@ -2,20 +2,25 @@
 prompt exists (that comes in the next step).
 
 Any generator must have this signature:
-    generator(state: WriterState) -> tuple[LLMDraft, Usage]
+    generator(state: WriterState) -> tuple[LLMDraft | LLMRevision, Usage]
+(LLMDraft in draft mode, LLMRevision in revise mode)
 
-The stub writes one section per sub-question that has evidence, with one
-claim citing the first span for it, and reports a gap for the rest.
+Draft mode: one section per sub-question that has evidence, with one claim
+citing the first span for it, and a gap for the rest.
+Revise mode: deletes every flagged claim.
 """
 
 from .packer import estimate_tokens, format_evidence_block
-from ..schemas import LLMClaim, LLMDraft, LLMSection, Usage
+from ..schemas import LLMClaim, LLMClaimRevision, LLMDraft, LLMRevision, LLMSection, Usage
 from ..state import WriterState
 
 
 def stub_generator(state: WriterState) -> tuple[LLMDraft, Usage]:
     if state.get("mode") == "revise":
-        raise NotImplementedError("Revision mode is built in a later step.")
+        return LLMRevision(revisions=[
+            LLMClaimRevision(claim_id=cid, action="delete")
+            for cid in state["flagged_ids"]
+        ]), Usage(input_tokens=10, output_tokens=10)
 
     packed = state["packed"]
     sub_questions = state["sub_questions"]
