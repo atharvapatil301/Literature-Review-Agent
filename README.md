@@ -22,10 +22,3 @@
 - Any change to schemas.py or state.py needs a review from everyone it affects.
 - Put API keys in .env (see .env.example). Never commit keys or data files.
 
-## Status
-| Component | Owner | Status |
-|---|---|---|
-| Writer | (your name) | draft + revision mode done; ScholarQA-CS2 renderer next |
-| Citation checker | | not started |
-| Knowledge graph | | not started |
-| Planner / Search / Reader / pipeline graph | unassigned | not started |
