@@ -11,6 +11,9 @@ It checks STRUCTURE, not meaning:
 It also assigns stable IDs (S1.., C1..) and resolves E-IDs to full evidence,
 producing the Draft object that is handed to the Citation checker.
 Whether a span SUPPORTS a claim is the checker's job, not this module's.
+
+The helpers (resolve_citations, settle_type, build_evidence_map) are shared
+with revision.py so the first draft and the revision are checked identically.
 """
 
 import re
@@ -18,11 +21,13 @@ from typing import Optional
 
 from ..schemas import (
     Claim,
+    ClaimType,
     Draft,
     DroppedCitation,
     EvidenceRef,
     LLMDraft,
     PackedEvidence,
+    PackedSpan,
     Section,
     SubQuestion,
     Usage,
@@ -42,6 +47,80 @@ def normalize_eid(raw: str) -> str:
     return f"E{int(m.group(1))}" if m else raw.strip()
 
 
+def resolve_citations(
+    raw_ids: list[str], valid: dict[str, PackedSpan], claim_id: str,
+    report: ValidationReport,
+) -> list[str]:
+    """Keep IDs that exist (deduplicated, in order); record the rest."""
+    kept: list[str] = []
+    for raw in raw_ids:
+        report.raw_citation_count += 1
+        eid = normalize_eid(raw)
+        if eid not in valid:
+            report.dropped_ids.append(DroppedCitation(claim_id=claim_id, evidence_id=raw))
+            continue
+        if eid not in kept:
+            kept.append(eid)
+    return kept
+
+
+def settle_type(
+    claim_type: ClaimType, kept: list[str], claim_id: str, report: ValidationReport
+) -> ClaimType:
+    if claim_type == "transition" and kept:
+        report.reclassified_transitions.append(claim_id)
+        return "claim"
+    return claim_type
+
+
+def finalize_report(report: ValidationReport, sections: list[Section]) -> None:
+    report.uncited_claims = [
+        c.claim_id for s in sections for c in s.claims
+        if c.type == "claim" and not c.evidence_ids
+    ]
+    if report.raw_citation_count:
+        report.invalid_reference_rate = len(report.dropped_ids) / report.raw_citation_count
+
+
+def build_evidence_map(
+    sections: list[Section], valid: dict[str, PackedSpan],
+    fallback: Optional[dict[str, EvidenceRef]] = None,
+) -> dict[str, EvidenceRef]:
+    """Resolved evidence for every cited E-ID, in E-ID order."""
+    cited: dict[str, EvidenceRef] = {}
+    for s in sections:
+        for c in s.claims:
+            for eid in c.evidence_ids:
+                if eid in valid:
+                    span = valid[eid]
+                    cited[eid] = EvidenceRef(
+                        corpus_id=span.corpus_id, title=span.title, section=span.section,
+                        offsets=span.offsets, text=span.text,
+                    )
+                elif fallback and eid in fallback:
+                    cited[eid] = fallback[eid]
+    return {eid: cited[eid] for eid in sorted(cited, key=lambda e: int(e[1:]))}
+
+
+def merge_gaps(
+    existing: list[str], new: list[str], packer_gaps: list[str],
+    sub_questions: Optional[list[SubQuestion]] = None,
+) -> list[str]:
+    gaps: list[str] = []
+    for g in [*existing, *new]:
+        g = g.strip()
+        if g and g not in gaps:
+            gaps.append(g)
+    sq_text = {sq.sq_id: sq.text for sq in (sub_questions or [])}
+    for sq_id in packer_gaps:
+        if not any(sq_id in g for g in gaps):
+            note = f"No evidence retrieved for {sq_id}"
+            if sq_id in sq_text:
+                note += f": {sq_text[sq_id]}"
+            gaps.append(note)
+    return gaps
+
+
 def validate_draft(
     llm_draft: LLMDraft,
     packed: PackedEvidence,
@@ -54,7 +133,6 @@ def validate_draft(
     valid = packed.by_eid
     report = ValidationReport()
     sections: list[Section] = []
-    cited: dict[str, EvidenceRef] = {}
     claim_no = 0
 
     for llm_section in llm_draft.sections:
@@ -62,63 +140,22 @@ def validate_draft(
         for llm_claim in llm_section.claims:
             claim_no += 1
             claim_id = f"C{claim_no}"
-
-            kept: list[str] = []
-            for raw in llm_claim.evidence_ids:
-                report.raw_citation_count += 1
-                eid = normalize_eid(raw)
-                if eid not in valid:
-                    report.dropped_ids.append(
-                        DroppedCitation(claim_id=claim_id, evidence_id=raw)
-                    )
-                    continue
-                if eid not in kept:
-                    kept.append(eid)
-
-            claim_type = llm_claim.type
-            if claim_type == "transition" and kept:
-                claim_type = "claim"
-                report.reclassified_transitions.append(claim_id)
-            if claim_type == "claim" and not kept:
-                report.uncited_claims.append(claim_id)
-
-            for eid in kept:
-                span = valid[eid]
-                cited[eid] = EvidenceRef(
-                    corpus_id=span.corpus_id, title=span.title, section=span.section,
-                    offsets=span.offsets, text=span.text,
-                )
-
+            kept = resolve_citations(llm_claim.evidence_ids, valid, claim_id, report)
+            claim_type = settle_type(llm_claim.type, kept, claim_id, report)
             claims.append(Claim(
                 claim_id=claim_id, text=llm_claim.text.strip(),
                 type=claim_type, evidence_ids=kept,
             ))
-
         if claims:  # drop empty sections
             sections.append(Section(
                 section_id=f"S{len(sections) + 1}", title=llm_section.title,
                 sq_ids=list(llm_section.sq_ids), claims=claims,
             ))
 
-    if report.raw_citation_count:
-        report.invalid_reference_rate = (
-            len(report.dropped_ids) / report.raw_citation_count
-        )
-
-    # gaps: what the LLM reported, plus sub-questions the packer found empty
-    gaps = [g.strip() for g in llm_draft.gaps if g.strip()]
-    sq_text = {sq.sq_id: sq.text for sq in (sub_questions or [])}
-    for sq_id in packed.gaps:
-        note = f"No evidence retrieved for {sq_id}"
-        if sq_id in sq_text:
-            note += f": {sq_text[sq_id]}"
-        if not any(sq_id in g for g in gaps):
-            gaps.append(note)
-
-    # keep the evidence map in E-ID order for readability
-    ordered = {eid: cited[eid] for eid in sorted(cited, key=lambda e: int(e[1:]))}
-
+    finalize_report(report, sections)
     return Draft(
         query_id=query_id, revision=revision, sections=sections,
-        evidence=ordered, gaps=gaps, validation=report, usage=usage,
+        evidence=build_evidence_map(sections, valid),
+        gaps=merge_gaps([], llm_draft.gaps, packed.gaps, sub_questions),
+        validation=report, usage=usage,
     )

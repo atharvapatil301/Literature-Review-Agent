@@ -17,6 +17,7 @@ from .schemas import (
     Draft,
     EvidenceSpan,
     LLMDraft,
+    LLMRevision,
     PackedEvidence,
     SubQuestion,
     Usage,
@@ -56,7 +57,9 @@ class WriterState(TypedDict, total=False):
     check_report: Optional[CheckReport]   # revise mode only
     # --- internal ---
     packed: PackedEvidence
-    llm_draft: LLMDraft
+    flagged_ids: list[str]        # revise mode: claims to fix
+    llm_draft: LLMDraft           # draft mode
+    llm_revision: LLMRevision     # revise mode
     llm_usage: Usage
     # --- output ---
     draft: Draft
