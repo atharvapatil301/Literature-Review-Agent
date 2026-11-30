@@ -13,6 +13,9 @@ venv/
 data/
 *.parquet
 
+# Local tool output (graphify knowledge graphs of the code)
+graphify-out/
+
 # Editors / OS
 .vscode/
 .idea/
