@@ -16,7 +16,7 @@ This document explains how the repository is organised, what everyone must know 
 6. [Components](#6-components)
    - 6.1 [Writer agent](#61-writer-agent): done
    - 6.2 [Citation checker](#62-citation-checker): not started
-   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): not started
+   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, Graph agent not started
    - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): unassigned
    - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
 7. [Open decisions](#7-open-decisions)
@@ -83,6 +83,8 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 
 **Optional:** `pip install astabench` lets the renderer test validate output against AstaBench's official schema. You will need it later to run the benchmarks anyway.
 
+**Only if you build the knowledge graph:** `kg_builder/` is a separate project with its own environment (uv, Python 3.12, an NVIDIA GPU, Docker for Neo4j). It does not use the `.venv` above, and the root `python -m pytest` does not run its tests. See [6.3](#63-knowledge-graph-and-graph-agent) and `kg_builder/README.md`.
+
 ---
 
 ## 3. Repository structure
@@ -100,7 +102,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 │   ├── llm.py                SHARED: model factory (one model for every agent)
 │   ├── writer/               Writer agent (done)
 │   ├── checker/              Citation checker (to be added)
-│   ├── kg/                   Knowledge graph + Graph agent (to be added)
+│   ├── kg/                   Graph agent (to be added); reads the graph kg_builder builds
 │   ├── planner/              to be added
 │   ├── search/               to be added
 │   ├── reader/               to be added
@@ -108,8 +110,11 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 ├── tests/
 │   ├── writer/               one test folder per component
 │   └── <component>/
-└── scripts/                  small scripts to try components by hand
+├── scripts/                  small scripts to try components by hand
+└── kg_builder/               offline KG builder: S2ORC -> Neo4j (separate uv project, see 6.3)
 ```
+
+`kg_builder/` is the one exception to the rules below: it is a standalone batch pipeline with GPU-only dependencies (torch for CUDA 12.8, GLiNER), so it keeps its own `pyproject.toml`, `uv.lock`, tests and `.gitignore`, and is not part of the `litreview` package. Code that runs during a task (the Graph agent and its tools) goes in `src/litreview/kg/` as usual and talks to the finished graph through Neo4j, never by importing `kg_builder`.
 
 **Rules for new components:**
 
@@ -123,8 +128,8 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 
 - **Never push to `main`.** Create a branch (`<component>/<what>`, e.g. `checker/verify-claims`), open a pull request, and get one review before merging.
 - **Changes to `schemas.py` or `state.py` need a review from everyone they affect.** These files are the contracts between agents; a careless change breaks other people's code.
-- **Keep secrets and data out of git.** API keys go in `.env`. S2ORC, the KG and caches go in `data/`, which is ignored.
-- **Run `python -m pytest -v` before every pull request.** All tests must pass.
+- **Keep secrets and data out of git.** API keys go in `.env`. S2ORC, the KG and caches go in `data/`, which is ignored. `kg_builder/` keeps its working data in `work/`, `out/` and `neo4j/` and its secrets in `kg_builder/.env`; its own `.gitignore` excludes all of them.
+- **Run `python -m pytest -v` before every pull request.** All tests must pass. If you changed `kg_builder/`, also run `cd kg_builder && uv run pytest`.
 - **Write tests that don't need an API key.** Use fake models or mock data (see `tests/writer/` for examples), so tests are fast, free and run for everyone.
 
 ---
@@ -332,9 +337,70 @@ writer_node = make_writer_node(build_writer_graph(make_llm_generator(get_chat_mo
 
 ### 6.3 Knowledge graph and Graph agent
 
-**Status: not started.** Folder: `src/litreview/kg/`, tests in `tests/kg/`.
+**Status:** the **KG builder is done** (code and tests, in `kg_builder/`). The **Graph agent is not started** (folder `src/litreview/kg/`, tests in `tests/kg/`). Remaining: the full ~200k-paper build on a GPU VM, frozen before any experiment run, then the Graph agent and its tools on top of it.
 
 **What it must do (from the proposal):** build a graph of papers and concepts from S2ORC, linked by citation, shared-concept and similarity edges. In the KG condition, the Graph agent takes the Search agent's candidates, adds them to the graph, traverses it to find more papers, and re-ranks the candidates.
+
+#### The builder (`kg_builder/`)
+
+An offline batch pipeline that turns about 200,000 S2ORC computer-science papers (English, with a DBLP or ACL id and an abstract) into a Neo4j 5.26 graph, using pretrained models only (GLiNER-relex for entities and relations, a MiniLM NLI cross-encoder for claims, MiniLM embeddings for entity merging and themes). It runs once; the agents only read its output.
+
+```
+HF shards -> select_papers.py -> extract.py -> build_graph.py -> out/*.csv.gz -> import.sh -> Neo4j (Docker, container "kg")
+             CPU, network        GPU           GPU (MiniLM)      23 files
+```
+
+Every stage reads only the previous stage's files and resumes where it stopped. Full instructions (GPU VM run, batch sizes, timings) are in `kg_builder/README.md`.
+
+```bash
+cd kg_builder
+uv sync                                    # own env: Python 3.12, torch for CUDA 12.8
+printf 'HF_TOKEN=hf_...\nNEO4J_PASSWORD=change-me-8+chars\n' > .env   # gitignored
+uv run pytest                              # ~300 offline tests, no GPU or network, ~5 s
+./preflight.sh                             # whole gate on 200 papers (GPU + Docker), ~3 min
+```
+
+After `./import.sh` the graph is served at `bolt://localhost:7687` (browser: `http://localhost:7474`, user `neo4j`, password `NEO4J_PASSWORD`).
+
+#### The graph (what the Graph agent reads)
+
+| Node | Key | Properties |
+|---|---|---|
+| `:Work:Paper` | `work_id` = `s2:<corpus_id>` | title, abstract, doi, arxiv_id, acl_id |
+| `:Work:ExternalWork` | `work_id` = `doi:…`, `arxiv:…` or `t:<hash>` | title, doi, arxiv_id (a cited work outside the paper set) |
+| `:Author` | `author_id` = `a:<normalized name>` | name |
+| `:Section`, `:Chunk` | `s2:<cid>#s<i>`, `s2:<cid>#c<i>` | section_type, heading / text, start, end |
+| `:Entity:<Method\|Task\|Dataset\|Metric\|Model>` | `entity_id` = `e:<normalized name>` | name, aliases, df (number of papers) |
+| `:Claim` | `claim_id` = `s2:<cid>#k<i>` | text, type (contribution, finding, limitation, future_work), score |
+| `:Theme` | `th0:<n>` (coarse) or `th1:<n>` (fine) | label, level, size |
+
+| Relationship | Direction | Properties |
+|---|---|---|
+| `CITES` | Paper → Paper or ExternalWork | method (how the reference was resolved: DOI, arXiv or title) |
+| `COUPLED` | Paper – Paper | weight, shared (bibliographic coupling: number of shared references) |
+| `AUTHORED` | Author → Paper | position |
+| `HAS_SECTION`, `HAS_CHUNK`, `NEXT_CHUNK` | Paper → Section → Chunk → Chunk | |
+| `MENTIONED_IN` | Entity → Paper | score, quote, start, end (best mention per paper) |
+| `MENTIONS` | Chunk → Entity | |
+| `USED_FOR`, `EVALUATED_ON`, `COMPARED_WITH`, `TRAINED_ON`, `PART_OF`, `SUBCLASS_OF` | Entity → Entity | score, paper_id, chunk_id, quote |
+| `CO_MENTIONED` | Entity – Entity | count (papers) |
+| `MAKES`, `EVIDENCED_BY`, `ABOUT` | Paper → Claim → Chunk; Claim → Entity | |
+| `IN_THEME`, `PARENT_OF` | Paper → Theme; Theme → Theme | |
+
+Full-text indexes: `paper_ft` (title, abstract), `chunk_ft` (text), `entity_ft` (name, aliases).
+
+**IDs:** a paper's `corpus_id` is its `work_id` without the `s2:` prefix, which is the S2ORC `corpus_id` that PaperFindingBench and `EvidenceSpan.corpus_id` use. Only `:Paper` nodes have one; `:ExternalWork` nodes cannot be returned as candidates without a lookup.
+
+#### How the proposal's traversals map onto this graph
+
+| `kg_expand` edge type | Cypher pattern | Notes |
+|---|---|---|
+| `cites` | `(seed:Paper)-[:CITES]->(p:Paper)` | |
+| `cited_by` | `(p:Paper)-[:CITES]->(seed:Paper)` | |
+| `shares_concept` | `(seed:Paper)<-[:MENTIONED_IN]-(e:Entity)-[:MENTIONED_IN]->(p:Paper)` | weight rare entities higher (`e.df`) |
+| `similar_to` | `(seed:Paper)-[:COUPLED]-(p:Paper)` or a shared fine `:Theme` | **there is no embedding-similarity edge**; see open decisions |
+
+For `kg_rank`, the full-text indexes give query relevance (`CALL db.index.fulltext.queryNodes('paper_ft', $query)`).
 
 #### Tools in the proposal
 
@@ -355,6 +421,28 @@ The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_c
 - **Use the cached search results** as input, so KG and non-KG runs start from identical candidates.
 - Use paper IDs that match S2ORC `corpus_id` (PaperFindingBench gold papers use the same IDs).
 - Report token and tool-call usage through `budget_used`.
+- Connect to Neo4j with the official `neo4j` Python driver (add it as an optional dependency of `litreview`), with the URI and password in the root `.env`. Do not import `kg_builder` code at runtime: it pulls in torch and GPU models.
+
+#### Gaps between the builder and the proposal
+
+- **No write path.** The builder bulk-imports a frozen database; nothing yet implements `kg_upsert` or the per-task overlay.
+- **`extract_concepts` at run time.** The builder's entity model (GLiNER-relex) needs a GPU and torch. Overlay papers need either the same model inside the Graph agent or a cheaper extractor whose output matches the graph's entity names (`e:<normalized name>`).
+- **Coverage.** Only papers with a DBLP or ACL id are in the graph, and many references end at an `ExternalWork` (only about 3% of references have a DOI and 6.5% an arXiv id). Search results outside the 200k papers have no node until they are upserted.
+- **Noise.** Extraction is zero-shot, so entities, relations and theme labels are noisy (see "Limitations" in `kg_builder/README.md`).
+
+#### Files
+
+| File | Purpose |
+|---|---|
+| `kg_builder/select_papers.py` | download shards, keep CS papers, build cleaned text (the only step that uses the network) |
+| `kg_builder/extract.py` | chunking, GLiNER entities and relations, claims; writes resumable parts |
+| `kg_builder/claims.py` | claim cue phrases checked by the NLI model |
+| `kg_builder/textutils.py` | text cleaning, sentence splitting, chunking (no ML imports) |
+| `kg_builder/build_graph.py` | entity merging, citation resolution, coupling, themes, co-mentions; validates and writes the 23 CSVs |
+| `kg_builder/config.py` | every threshold, model ID, path and size |
+| `kg_builder/import.sh`, `schema.cypher` | Neo4j bulk import, constraints, full-text indexes |
+| `kg_builder/preflight.sh`, `checks.cypher` | the gate: tests, 200-paper run, resume check, import, six sanity checks |
+| `kg_builder/tests/` | offline unit, contract and source-scan tests; `-m gpu` runs golden tests against the real models |
 
 ---
 
@@ -424,6 +512,17 @@ pipeline = g.compile()
 | Whether `partial` triggers a revision | Writer + checker | currently yes |
 | Keeping the round-0 check report (`check_history`) | checker + pipeline | proposed |
 | Candidate paper model in `schemas.py` | Search + KG | to do |
+| What `similar_to` means (the graph has coupling and themes, no embedding similarity) | KG | open |
+| How `kg_upsert` and the per-task overlay work on a frozen Neo4j graph | KG + pipeline | open |
+| Which extractor `extract_concepts` uses for overlay papers at run time | KG | open |
 | `max_evidence_tokens` | Writer | set during the dev pilot |
 | Gap notes in the final answer | Writer + team | currently off |
+
+---
+
+## 8. Change log
+
+| Date | Change |
+|---|---|
+| 2026-11-30 | Added `kg_builder/` (offline S2ORC → Neo4j KG builder) as a standalone subproject; documented its graph and how the Graph agent should use it (6.3). |
 

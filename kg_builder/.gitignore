@@ -1,0 +1,17 @@
+.specs/
+.claude/
+.specs/scratchpad/*.md
+.specs/analysis/*.md
+.specs/reports/*.md
+WALKTHROUGH.md
+.venv/
+**/__pycache__
+work/
+out/
+neo4j/
+.env
+.pytest_cache/
+scratch/
+LEARNING_LOG.md
+.hypothesis/
+.vscode/
