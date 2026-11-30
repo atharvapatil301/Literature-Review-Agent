@@ -1,0 +1,13 @@
+CREATE CONSTRAINT work_id IF NOT EXISTS FOR (n:Work) REQUIRE n.work_id IS UNIQUE;
+CREATE CONSTRAINT author_id IF NOT EXISTS FOR (n:Author) REQUIRE n.author_id IS UNIQUE;
+CREATE CONSTRAINT section_id IF NOT EXISTS FOR (n:Section) REQUIRE n.section_id IS UNIQUE;
+CREATE CONSTRAINT chunk_id IF NOT EXISTS FOR (n:Chunk) REQUIRE n.chunk_id IS UNIQUE;
+CREATE CONSTRAINT entity_id IF NOT EXISTS FOR (n:Entity) REQUIRE n.entity_id IS UNIQUE;
+CREATE CONSTRAINT claim_id IF NOT EXISTS FOR (n:Claim) REQUIRE n.claim_id IS UNIQUE;
+CREATE CONSTRAINT theme_id IF NOT EXISTS FOR (n:Theme) REQUIRE n.theme_id IS UNIQUE;
+
+CREATE FULLTEXT INDEX paper_ft IF NOT EXISTS FOR (n:Paper) ON EACH [n.title, n.abstract];
+CREATE FULLTEXT INDEX chunk_ft IF NOT EXISTS FOR (n:Chunk) ON EACH [n.text];
+CREATE FULLTEXT INDEX entity_ft IF NOT EXISTS FOR (n:Entity) ON EACH [n.name, n.aliases];
+
+CALL db.awaitIndexes(1800);

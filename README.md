@@ -13,9 +13,11 @@
         state.py       shared LangGraph pipeline state (proposal)
         writer/        Writer agent
         checker/       Citation checker (to be added)
-        kg/            Knowledge-graph builder and Graph agent (to be added)
+        kg/            Graph agent (to be added); reads the graph kg_builder builds
     tests/
         writer/        one test folder per component
+    kg_builder/        offline S2ORC -> Neo4j graph builder; separate uv project
+                       (Python 3.12, CUDA GPU), see kg_builder/README.md
 
 ## Workflow
 - Never push to main. Work on a branch, open a pull request, get one review.
