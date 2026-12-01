@@ -83,7 +83,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 
 **Optional:** `pip install astabench` lets the renderer test validate output against AstaBench's official schema. You will need it later to run the benchmarks anyway.
 
-**Only if you build the knowledge graph:** `kg_builder/` is a separate project with its own environment (uv, Python 3.12, an NVIDIA GPU, Docker for Neo4j). It does not use the `.venv` above, and the root `python -m pytest` does not run its tests. See [6.3](#63-knowledge-graph-and-graph-agent) and `kg_builder/README.md`.
+**Only if you build the knowledge graph:** `kg_builder/` is a separate project with its own environment (uv, Python 3.12, an NVIDIA GPU, Docker for Neo4j). It does not use the `.venv` above, and the root `python -m pytest` does not run its tests. See [6.3](#63-knowledge-graph-and-graph-agent) and `kg_builder/DOCUMENTATION.md`.
 
 ---
 
@@ -350,7 +350,7 @@ HF shards -> select_papers.py -> extract.py -> build_graph.py -> out/*.csv.gz ->
              CPU, network        GPU           GPU (MiniLM)      23 files
 ```
 
-Every stage reads only the previous stage's files and resumes where it stopped. Full instructions (GPU VM run, batch sizes, timings) are in `kg_builder/README.md`.
+Every stage reads only the previous stage's files and resumes where it stopped. `kg_builder/DOCUMENTATION.md` has step-by-step instructions for a first-time user (installing, a 200-paper trial run, querying the graph, the full GPU VM run) and explains how the code works.
 
 ```bash
 cd kg_builder

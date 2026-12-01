@@ -9,6 +9,8 @@ models (no fine-tuning):
 - **Entity merging** and **research themes** use MiniLM sentence embeddings.
 - **Citations and authors** come from the dataset's own fields; no external metadata is fetched.
 
+New to the project? [DOCUMENTATION.md](DOCUMENTATION.md) walks you through installing, a first 200-paper run and querying the graph, step by step, and explains how the code works.
+
 ## Pipeline
 
 ```
