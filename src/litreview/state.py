@@ -42,7 +42,9 @@ class PipelineState(TypedDict, total=False):
     evidence: list[EvidenceSpan]              # by Reader
     draft: Optional[Draft]                    # by Writer (latest)
     draft_history: Annotated[list[Draft], operator.add]  # by Writer (every revision)
-    check_report: Optional[CheckReport]       # by Citation checker
+    check_report: Optional[CheckReport]       # by Citation checker (latest)
+    check_history: Annotated[list[CheckReport], operator.add]  # by Citation checker (every round;
+                                              # [0] is round 0, which the faithfulness metrics use)
     revision_count: int                       # by Citation checker
 
 

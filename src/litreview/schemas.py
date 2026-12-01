@@ -198,21 +198,29 @@ class Draft(BaseModel):
 # ---------------------------------------------------------------------------
 
 class CitationCheck(BaseModel):
+    """Does this one span, ON ITS OWN, support the claim? (citation precision)"""
     evidence_id: str
     label: SupportLabel
+    rationale: str = ""
+    judge_error: bool = False  # judge output unparseable -> label defaulted to "unsupported"
 
 
 class CheckResult(BaseModel):
     claim_id: str
-    label: SupportLabel  # do all cited spans together support the claim?
+    label: SupportLabel  # do all cited spans together support the claim? (citation recall)
     per_citation: list[CitationCheck] = Field(default_factory=list)
     rationale: str = ""
+    judge_error: bool = False  # True if any judge call for this claim failed to parse
 
 
 class CheckReport(BaseModel):
     query_id: str
     revision: int
-    check_results: list[CheckResult]
+    check_results: list[CheckResult]  # one per factual claim, uncited ones included
+    skipped_transitions: list[str] = Field(default_factory=list)  # claim_ids, for spot-checks
+    missing_evidence_ids: list[str] = Field(default_factory=list)  # cited but absent from Draft.evidence
+    judge_calls: int = 0   # LLM judge calls made (reported as tool calls in budget_used)
+    judge_errors: int = 0  # judge calls whose output could not be parsed
     usage: Usage = Field(default_factory=Usage)
 
     def flagged(self) -> list[CheckResult]:

@@ -1,0 +1,7 @@
+claim,span,gold_label
+"Model A reached 82% accuracy on the MockBench test set.","On the MockBench test set, Model A reached 82% accuracy.",supported
+"Model A outperforms every baseline on all benchmarks.","Model A outperformed the two baselines on MockBench.",partial
+"Model A reached 90% accuracy on MockBench.","On the MockBench test set, Model A reached 82% accuracy.",partial
+"Pretraining on code improves arithmetic reasoning.","Our results suggest pretraining on code may improve arithmetic reasoning.",partial
+"The retriever was trained on medical abstracts.","We evaluate summarization quality with ROUGE-L on news articles.",unsupported
+"Larger batch sizes slowed convergence.","Larger batch sizes slowed convergence in all runs.",supported

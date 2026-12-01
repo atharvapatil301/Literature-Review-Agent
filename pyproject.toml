@@ -19,6 +19,7 @@ dev = ["pytest>=8"]
 anthropic = ["langchain-anthropic"]
 openai = ["langchain-openai"]
 google = ["langchain-google-genai"]
+ollama = ["langchain-ollama"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

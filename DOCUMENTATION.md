@@ -15,7 +15,7 @@ This document explains how the repository is organised, what everyone must know 
 5. [Shared foundations (everyone)](#5-shared-foundations-everyone)
 6. [Components](#6-components)
    - 6.1 [Writer agent](#61-writer-agent): done
-   - 6.2 [Citation checker](#62-citation-checker): not started
+   - 6.2 [Citation checker](#62-citation-checker): done (code and tests); judge validation on the hand-labelled set pending
    - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, Graph agent not started
    - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): unassigned
    - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
@@ -101,7 +101,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 │   ├── state.py              SHARED: LangGraph pipeline state
 │   ├── llm.py                SHARED: model factory (one model for every agent)
 │   ├── writer/               Writer agent (done)
-│   ├── checker/              Citation checker (to be added)
+│   ├── checker/              Citation checker
 │   ├── kg/                   Graph agent (to be added); reads the graph kg_builder builds
 │   ├── planner/              to be added
 │   ├── search/               to be added
@@ -168,7 +168,8 @@ Models still missing, to be added by their owners via pull request: a **candidat
 | `draft` | Writer | latest draft |
 | `draft_history` | Writer | every draft, appended; `draft_history[0]` is the round-0 draft used for the citation-faithfulness metric |
 | `check_report` | Citation checker | latest report |
-| `revision_count` | Citation checker | optional; `draft.revision` already tracks this |
+| `check_history` | Citation checker | every report, appended; `check_history[0]` is the round-0 report used for the citation-faithfulness metric |
+| `revision_count` | Citation checker | revisions granted; the checker also checks `draft.revision` and the number of check rounds |
 
 ### 5.3 `llm.py`: one model for every agent
 
@@ -304,7 +305,7 @@ writer_node = make_writer_node(build_writer_graph(make_llm_generator(get_chat_mo
 
 ### 6.2 Citation checker
 
-**Status: not started.** Folder: `src/litreview/checker/`, tests in `tests/checker/`.
+**Status: done** (code and tests). Folder: `src/litreview/checker/`, tests in `tests/checker/`. Full details, judge validation results and open decisions: [`src/litreview/checker/README.md`](src/litreview/checker/README.md).
 
 **What it must do:** for each factual claim in a `Draft`, decide whether its cited passages support it, and return a `CheckReport`.
 
@@ -326,12 +327,33 @@ writer_node = make_writer_node(build_writer_graph(make_llm_generator(get_chat_mo
 1. Round 0: check the draft. If anything is flagged, the pipeline sends it back to the Writer.
 2. Round 1: check the revised draft (`revision: 1`). It goes to the final answer either way.
 
+#### Using the checker in the pipeline
+
+```python
+from litreview.checker import CitationChecker, LLMVerifier, make_checker_node, route_after_check
+from litreview.checker.judge_llm import get_judge_model
+
+checker_node = make_checker_node(CitationChecker(LLMVerifier(get_judge_model())),
+                                 token_budget=None)        # per-query token cap, once decided
+# after the checker: "revise" -> writer, "done" -> finish
+g.add_conditional_edges("checker", route_after_check, {"revise": "writer", "done": END})
+```
+
+`route_after_check` and the Writer's `should_revise` make the same choice with the default revise labels (tested), so either works; `route_after_check` also respects `token_budget`.
+
+#### How it works
+
+- One judge call per cited span (`per_citation`). The claim label reuses it when there is one citation, is `supported` if any single span supports the claim, and otherwise comes from one joint call with all spans.
+- The judge is an LLM prompted as a strict, evidence-only verifier (`CHECKER_INSTRUCTIONS`), which returns a rationale and a label. Span numbers in rationales are rewritten to E-IDs, so the Writer's revision prompt can use them.
+- Unparseable judge output is retried once. After that the claim is labelled `unsupported` with `judge_error` set, and counted in `judge_errors`. API errors are raised, not turned into labels.
+- Writes `check_report`, appends to `check_history`, and adds `{"tokens", "tool_calls"}` to `budget_used`.
+- Metrics (`checker/metrics.py`): round-0 citation recall, simplified-ALCE citation precision, the invalid-reference rate (from the Writer's `ValidationReport`), and `cohen_kappa` for judge validation.
+
 #### Things to decide or add
 
-- Whether `partial` triggers a revision (`revise_labels` in the Writer; currently yes).
-- **Keep the round-0 report.** `check_report` is overwritten in round 1, but the faithfulness metric needs round 0. Suggested fix: add `check_history: Annotated[list[CheckReport], operator.add]` to `PipelineState` (same pattern as `draft_history`).
-- Validate the entailment judge against 100 hand-labelled claim–passage pairs with Cohen's κ (from the proposal).
-- Expose the checker's instructions as a constant for the single-agent variant.
+- Whether `partial` triggers a revision (`revise_labels` in the Writer; currently yes, and the checker flags it too).
+- A separate, fixed judge model (`LITREVIEW_JUDGE_MODEL`): the judge is also the evaluation instrument, so it should not change when the backbone does.
+- Validate the judge against 100 hand-labelled claim–passage pairs with Cohen's κ (`scripts/validate_judge.py`). Before labelling, agree whether an overstated number counts as `partial` or `unsupported`.
 
 ---
 
@@ -510,7 +532,8 @@ pipeline = g.compile()
 | Temperature | whole team | open. Each task runs 3 times; at temperature 0 those runs would be nearly identical |
 | Owners of Planner, Search, Reader, pipeline runner | whole team | open; blocks integration |
 | Whether `partial` triggers a revision | Writer + checker | currently yes |
-| Keeping the round-0 check report (`check_history`) | checker + pipeline | proposed |
+| Keeping the round-0 check report (`check_history`) | checker + pipeline | added (PR "Extend shared contracts") |
+| Fixed judge model separate from the backbone | whole team | proposed |
 | Candidate paper model in `schemas.py` | Search + KG | to do |
 | What `similar_to` means (the graph has coupling and themes, no embedding similarity) | KG | open |
 | How `kg_upsert` and the per-task overlay work on a frozen Neo4j graph | KG + pipeline | open |
@@ -525,4 +548,5 @@ pipeline = g.compile()
 | Date | Change |
 |---|---|
 | 2026-11-30 | Added `kg_builder/` (offline S2ORC → Neo4j KG builder) as a standalone subproject; documented its graph and how the Graph agent should use it (6.3). |
+| 2026-11-30 | Added the Citation checker (`src/litreview/checker/`); `check_history` in `PipelineState`; documented it in 6.2. |
 
