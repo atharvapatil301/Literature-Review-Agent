@@ -1,34 +1,390 @@
-# kg_builder: developer documentation
+# kg_builder documentation
 
-How the knowledge-graph builder works inside, what each stage reads and writes, and how to change it without breaking it. For setup and running it, see `README.md`. For how the rest of the Literature-Review-Agent uses the finished graph, see section 6.3 of `../DOCUMENTATION.md`.
+kg_builder turns research papers into a knowledge graph you can query. Part 1 takes you from a fresh machine to a running graph, step by step, and assumes no prior knowledge of the project. Part 2 explains how the code works and how to change it. For how the rest of the Literature-Review-Agent uses the finished graph, see section 6.3 of `../DOCUMENTATION.md`.
 
 ---
 
 ## Contents
 
-1. [Where it fits](#1-where-it-fits)
-2. [Architecture](#2-architecture)
-3. [Stage 1: select papers](#3-stage-1-select_paperspy)
-4. [Stage 2: extract](#4-stage-2-extractpy)
-5. [Stage 3: build the graph](#5-stage-3-build_graphpy)
-6. [Stage 4: import into Neo4j](#6-stage-4-importsh-and-schemacypher)
-7. [IDs](#7-ids)
-8. [Configuration](#8-configuration-configpy)
-9. [Tests and the preflight gate](#9-tests-and-the-preflight-gate)
-10. [Making common changes](#10-making-common-changes)
-11. [Troubleshooting](#11-troubleshooting)
+**Part 1: Run it**
+
+1. [What it does](#1-what-it-does)
+2. [What you need](#2-what-you-need)
+3. [Install](#3-install)
+4. [First run: 200 papers](#4-first-run-200-papers)
+5. [Explore the graph](#5-explore-the-graph)
+6. [Everyday tasks](#6-everyday-tasks)
+7. [Full run on a GPU VM](#7-full-run-on-a-gpu-vm)
+
+**Part 2: How it works**
+
+8. [Architecture](#8-architecture)
+9. [Stage 1: select papers](#9-stage-1-select_paperspy)
+10. [Stage 2: extract](#10-stage-2-extractpy)
+11. [Stage 3: build the graph](#11-stage-3-build_graphpy)
+12. [Stage 4: import into Neo4j](#12-stage-4-importsh-and-schemacypher)
+13. [IDs](#13-ids)
+14. [Configuration](#14-configuration-configpy)
+15. [Tests and the preflight gate](#15-tests-and-the-preflight-gate)
+16. [Making common changes](#16-making-common-changes)
+17. [Troubleshooting](#17-troubleshooting)
 
 ---
 
-## 1. Where it fits
+# Part 1: Run it
 
-The literature-review agents need a graph of papers and concepts (RQ2 in the root documentation). kg_builder builds it once, offline, from S2ORC. The graph is then frozen and served by Neo4j. The Graph agent in `src/litreview/kg/` reads it over Bolt and never imports this code, because this code pulls in torch and GPU models.
+## 1. What it does
 
-The paper ID connects the two: a `:Paper` node's `work_id` is `s2:<corpus_id>`, and `<corpus_id>` is the S2ORC corpus id that PaperFindingBench and `EvidenceSpan.corpus_id` use.
+kg_builder downloads computer-science papers from S2ORC, a large public collection of research papers hosted on Hugging Face. It reads them with pretrained language models and loads the result into Neo4j, a graph database you can query from a browser or from Python.
+
+The graph contains:
+
+- papers, their authors and the works they cite,
+- concepts the papers name (methods, tasks, datasets, metrics and models) and how they relate, for example "BERT is evaluated on SQuAD",
+- claims the papers make (contributions, findings, limitations, future work), each linked to the passage it came from,
+- research themes that group similar papers.
+
+A full build covers about 200,000 papers and takes several hours on a large GPU. A first trial with 200 papers takes a few minutes (section 4).
+
+**How the rest of the project uses it.** The literature-review agents need a graph of papers and concepts (RQ2 in the root documentation). kg_builder builds it once, offline; the graph is then frozen and served by Neo4j. The Graph agent in `src/litreview/kg/` reads it over Bolt (Neo4j's network protocol, port 7687) and never imports this code, because this code pulls in torch and GPU models. The paper ID connects the two: a `:Paper` node's `work_id` is `s2:<corpus_id>`, and `<corpus_id>` is the S2ORC corpus id that PaperFindingBench and `EvidenceSpan.corpus_id` use.
 
 ---
 
-## 2. Architecture
+## 2. What you need
+
+| | Trial run (200 papers) | Full run (about 200,000 papers) |
+|---|---|---|
+| Operating system | Linux, x86-64 | Linux, x86-64 |
+| GPU | NVIDIA, 6 GB of memory or more, driver 570 or newer | the same; a large GPU, for example on a rented cloud VM, makes it much faster |
+| Free disk | about 15 GB | about 100 GB |
+| Memory for Neo4j | about 1.5 GB (the defaults) | about 10 GB |
+| Time | a few minutes, after the first downloads | several hours |
+
+**The GPU is required.** `extract.py` runs its models on CUDA and has no CPU mode. Without an NVIDIA GPU, use a cloud VM (section 7). It has been tested on an RTX 3060 laptop GPU (6 GB) and an RTX PRO 6000, on Linux only.
+
+**Where the 15 GB goes:** the Python environment, mostly torch and the CUDA libraries (7 GB, in `.venv`); the three models (2.3 GB, in `~/.cache/huggingface`); the Neo4j Docker image (0.9 GB); three paper shards (0.5 GB, deleted after reading); and the trial graph (about 0.6 GB, in `neo4j/`).
+
+**Software:**
+
+- **git**, to get the code.
+- **uv**, which installs the right Python (3.12) and every library. You don't need to install Python yourself.
+- **Docker Engine**, to run Neo4j. Your user must be able to run `docker` without `sudo`.
+- **rsync** and **tmux**, only for the full run on a VM.
+
+**Accounts:** none are required, because the dataset and the models are public. A Hugging Face access token is optional. Without one, Hugging Face limits downloads more strictly, which matters for the full run.
+
+---
+
+## 3. Install
+
+You do this once per machine.
+
+**Step 1. Check the GPU driver.**
+
+```bash
+nvidia-smi
+```
+
+The table it prints shows "Driver Version" at the top; it must be 570 or newer. If the command is not found, install the NVIDIA driver for your Linux distribution first.
+
+**Step 2. Install uv.**
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Open a new terminal, then check that `uv --version` prints a version.
+
+**Step 3. Install Docker and let your user run it.** Install Docker Engine by following https://docs.docker.com/engine/install/ for your distribution. Then add yourself to the `docker` group:
+
+```bash
+sudo usermod -aG docker $USER
+```
+
+Log out and back in, then check that `docker run --rm hello-world` prints "Hello from Docker!".
+
+**Step 4. Get the code.** kg_builder is a folder inside the Literature-Review-Agent repository:
+
+```bash
+git clone <repo-url>
+cd <repo-folder>/kg_builder
+```
+
+Replace `<repo-url>` with the repository's address (on its GitHub page, under the green "Code" button) and `<repo-folder>` with the folder that `git clone` creates. Run every command in this document from this `kg_builder` folder.
+
+**Step 5. Install the Python environment.**
+
+```bash
+uv sync
+```
+
+This downloads Python 3.12, torch for CUDA 12.8 and the other libraries into `kg_builder/.venv`. It is separate from the repository's main `.venv`. If another virtual environment is active in your terminal, run `deactivate` first.
+
+**Step 6. Create the settings file `.env`.** It holds your Neo4j password and, optionally, your Hugging Face token. Git ignores it, so it is never committed.
+
+```bash
+echo 'NEO4J_PASSWORD=choose-a-password' > .env
+```
+
+Replace `choose-a-password` with a password of at least 8 characters. You log in to Neo4j with it. Choose it now: Neo4j keeps the password it was created with, so changing it later means rebuilding the database (section 17).
+
+If you have a Hugging Face token (create one at https://huggingface.co/settings/tokens, type "Read"), add it too:
+
+```bash
+echo 'HF_TOKEN=hf_...' >> .env
+```
+
+**Step 7. Check that everything works.**
+
+```bash
+uv run python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+
+This must print `True` and your GPU's name. Then run the tests, which need no GPU or network and take a few seconds:
+
+```bash
+uv run pytest
+```
+
+The last line should say about 300 passed and none failed. Optionally, `uv run pytest -m gpu` runs 3 more tests against the real models; the first time, it downloads them (about 2.3 GB).
+
+---
+
+## 4. First run: 200 papers
+
+### The quick way: one command
+
+```bash
+./preflight.sh
+```
+
+This runs the tests, builds a graph of 200 papers, checks that rerunning the first two stages changes nothing, imports the graph into Neo4j and runs six sanity checks on it. The first time, it also downloads three paper shards (about 0.5 GB, deleted after reading) and the models (about 2.3 GB). After that it takes about 3 minutes.
+
+It ends with `preflight passed` and leaves Neo4j running; go on to section 5. If a step fails, it prints `preflight FAILED at stage: <stage>` under the error; see section 17.
+
+`preflight.sh` and `import.sh` replace any graph in `neo4j/` and remove any Docker container named `kg`.
+
+### Step by step
+
+To see what each stage does, run the four stages yourself instead. Each prints a summary line when it finishes.
+
+1. **Select papers.** Downloads 3 shards (files) of S2ORC, keeps the computer-science papers in English, and writes them to `work/papers/`:
+
+   ```bash
+   uv run --env-file .env select_papers.py --max-shards 3 --max-papers 200
+   ```
+
+   It ends with `processed 3, skipped 0, failed 0, papers N`. N can be above 200; the next stages take only the first 200. If it says `only N papers qualify (wanted 200)`, raise `--max-shards`.
+
+2. **Extract.** Loads the models onto the GPU (downloading them the first time), splits each paper into passages, and finds concepts, relations between them, and claims. It writes `work/extract/`:
+
+   ```bash
+   uv run extract.py --max-papers 200
+   ```
+
+   It ends with `200 papers, worker 0/1: parts processed 1, skipped 0, failed papers/chunks 0`.
+
+3. **Build the graph.** Merges duplicate concepts, links citations, groups papers into themes, checks everything, and writes the import files to `out/`:
+
+   ```bash
+   uv run build_graph.py --max-papers 200
+   ```
+
+   It ends with `processed 200 papers from 1 parts, skipped 0 without chunks, failed 0; wrote .../out/*.csv.gz`.
+
+4. **Import into Neo4j.** Loads `out/` into a fresh Neo4j database and starts it in Docker as the container `kg`:
+
+   ```bash
+   ./import.sh
+   ```
+
+   It ends with `graph ready: http://localhost:7474 (user neo4j)`.
+
+Rerunning a stage is safe. Select and extract skip the work they have already done; build and import start over.
+
+---
+
+## 5. Explore the graph
+
+### In the browser
+
+1. Open http://localhost:7474.
+2. Log in with the user name `neo4j` and your `NEO4J_PASSWORD`. Leave the connection URL as it is.
+3. Type a query (written in Cypher, Neo4j's query language) in the box at the top, and click the run button.
+
+Queries to start with:
+
+- What the graph holds, by node type:
+
+  ```cypher
+  MATCH (n) RETURN labels(n) AS labels, count(*) AS n ORDER BY n DESC;
+  ```
+
+- Papers that match keywords in their title or abstract:
+
+  ```cypher
+  CALL db.index.fulltext.queryNodes('paper_ft', 'graph neural network') YIELD node, score
+  RETURN node.work_id AS id, node.title AS title, score LIMIT 10;
+  ```
+
+- The concepts each paper mentions:
+
+  ```cypher
+  MATCH (e:Entity)-[:MENTIONED_IN]->(p:Paper)
+  RETURN p.title AS paper, collect(e.name)[..8] AS concepts LIMIT 5;
+  ```
+
+- What each paper cites, and how the reference was matched (by DOI, arXiv id or title):
+
+  ```cypher
+  MATCH (p:Paper)-[c:CITES]->(w:Work)
+  RETURN p.title AS citing, w.title AS cited, c.method AS matched_by LIMIT 10;
+  ```
+
+- Which method is evaluated on which dataset, with the sentence it came from:
+
+  ```cypher
+  MATCH (m:Entity)-[r:EVALUATED_ON]->(d:Dataset)
+  RETURN m.name, d.name, r.quote ORDER BY r.score DESC LIMIT 10;
+  ```
+
+- The coarse research themes, largest first:
+
+  ```cypher
+  MATCH (t:Theme {level: 0}) RETURN t.label, t.size ORDER BY t.size DESC;
+  ```
+
+Every node and relationship type, with its properties, is listed under "The graph" in `README.md`; the ID formats are in section 13.
+
+### From a terminal
+
+```bash
+set -a; . ./.env; set +a
+docker exec -it -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD kg cypher-shell
+```
+
+The first line loads `.env` into your shell. The second opens a Cypher prompt inside the container, passing the password as an environment variable so it doesn't show up in the process list. End each query with `;`, and type `:exit` to leave.
+
+To rerun the six sanity checks, each of which should report 0 violations:
+
+```bash
+docker exec -i -e NEO4J_USERNAME=neo4j -e NEO4J_PASSWORD kg cypher-shell -f /work/checks.cypher
+```
+
+### From Python
+
+Save this as `query.py`:
+
+```python
+import os
+from neo4j import GraphDatabase
+
+with GraphDatabase.driver("bolt://localhost:7687", auth=("neo4j", os.environ["NEO4J_PASSWORD"])) as driver:
+    records, _, _ = driver.execute_query(
+        "CALL db.index.fulltext.queryNodes('paper_ft', $q) YIELD node, score "
+        "RETURN node.work_id AS id, node.title AS title, score LIMIT 3",
+        q="graph neural network",
+    )
+    for r in records:
+        print(r["id"], r["title"], round(r["score"], 2))
+```
+
+Then run it:
+
+```bash
+uv run --env-file .env --with neo4j python query.py
+```
+
+`--with neo4j` adds the Neo4j driver for this run only; kg_builder itself doesn't depend on it. To get the S2ORC corpus id, remove the `s2:` prefix from a paper ID.
+
+---
+
+## 6. Everyday tasks
+
+| Task | Command |
+|---|---|
+| Check whether Neo4j is running | `docker inspect -f '{{.State.Status}}' kg` |
+| Stop Neo4j (the graph stays in `neo4j/`) | `docker stop kg` |
+| Start it again, for example after a reboot | `docker start kg` |
+| Show Neo4j's recent log | `docker logs --tail 40 kg` |
+| Rebuild after changing `config.py` or the code | delete the output listed in section 14, rerun from that stage, then `./import.sh` |
+| Delete everything the pipeline made | `docker rm -f kg && rm -rf work out neo4j` |
+
+The last command keeps the Python environment (`.venv`) and the downloaded models (`~/.cache/huggingface`). Delete those as well to free all the space.
+
+### A bigger run on your own machine
+
+Use the same four stages with a larger `--max-papers`, and keep it the same in every stage:
+
+```bash
+uv run --env-file .env select_papers.py --max-papers 2000
+uv run extract.py --max-papers 2000
+uv run build_graph.py --max-papers 2000
+./import.sh
+```
+
+Without `--max-shards`, `select_papers.py` downloads shards 8 at a time (about 260 MB each, deleted after reading) until enough papers qualify, and reuses the shards from earlier runs. A paper has about 1,700 words on average, and extraction runs at about 4,600 words per second on an RTX 3060, so 2,000 papers take about 12 minutes to extract.
+
+---
+
+## 7. Full run on a GPU VM
+
+The full graph (200,000 papers, about 340 million words) is best built on a rented cloud VM with a large GPU: extraction takes about 5.7 hours in one process on an RTX PRO 6000, and less with several processes. The usual setup is to build on the VM and import the result on your own machine.
+
+1. **Rent a Linux VM** with an NVIDIA GPU (driver 570 or newer) and about 100 GB of disk. Install uv (section 3, step 2), rsync and tmux on it; Docker isn't needed there. These steps call it `vm`: set that up as an SSH alias in `~/.ssh/config`, or replace `vm` with `user@address`.
+
+2. **Copy the code** from your `kg_builder` folder, leaving out data and secrets:
+
+   ```bash
+   rsync -av --exclude .venv --exclude work --exclude out --exclude neo4j --exclude .env --exclude .specs --exclude scratch ./ vm:kg_builder/
+   ```
+
+3. **On the VM, install, and check the GPU** before you spend hours:
+
+   ```bash
+   cd kg_builder
+   uv sync
+   uv run pytest -m gpu
+   ```
+
+4. **Select the papers inside tmux**, so the run survives a dropped SSH connection. Reattach later with `tmux attach -t kg`. Skip the `export` line if you have no Hugging Face token.
+
+   ```bash
+   tmux new -s kg
+   export HF_TOKEN=hf_...
+   uv run select_papers.py --workers 16
+   ```
+
+5. **Pick batch sizes on 2,000 papers.** Run one pair, note the words/s it prints, delete the part, and try the next pair:
+
+   ```bash
+   uv run extract.py --max-papers 2000 --batch-size 32 --nli-batch-size 256
+   rm work/extract/part-0000.*
+   ```
+
+   Keep the fastest pair that doesn't run out of GPU memory. Speed was about the same for batch sizes 32 to 128 on an RTX PRO 6000.
+
+6. **Extract with several processes sharing the GPU**, then build. GLiNER's preprocessing runs on one CPU core, so a single process can't keep a large GPU busy. Replace `B` and `N` with your batch sizes:
+
+   ```bash
+   for i in 0 1 2 3; do uv run extract.py --batch-size B --nli-batch-size N --worker $i/4 & done; wait
+   uv run build_graph.py
+   ```
+
+7. **Copy the import files to your own machine and import them** there, in a `kg_builder` folder set up as in section 3. Neo4j then needs about 10 GB of memory:
+
+   ```bash
+   rsync -avP vm:kg_builder/out/ ./out/
+   NEO4J_HEAP=4G NEO4J_PAGECACHE=6G ./import.sh
+   ```
+
+8. **Shut the VM down**, so you stop paying for it.
+
+---
+
+# Part 2: How it works
+
+## 8. Architecture
 
 ```
 Hugging Face dataset shards
@@ -76,7 +432,7 @@ Model imports stay inside the functions that need them, so the test suite runs w
 
 ---
 
-## 3. Stage 1: `select_papers.py`
+## 9. Stage 1: `select_papers.py`
 
 Reads the parquet shards of `AlgorithmicResearchGroup/s2orc_full` (columns `READ_COLS`), one shard at a time, and deletes each raw shard after reading it. This is the only stage that uses the network, and the only one that needs `HF_TOKEN`.
 
@@ -110,7 +466,7 @@ Each download is tried 3 times, waiting longer after each failure (rate limits, 
 
 ---
 
-## 4. Stage 2: `extract.py`
+## 10. Stage 2: `extract.py`
 
 Splits the papers into parts of 2,000 (`PART_SIZE`) and handles one part at a time (`extract_part`):
 
@@ -151,7 +507,7 @@ The hypotheses describe the sentence ("This sentence describes work the authors 
 
 ---
 
-## 5. Stage 3: `build_graph.py`
+## 11. Stage 3: `build_graph.py`
 
 `run()` calls, in order:
 
@@ -244,7 +600,7 @@ The node and relationship properties are listed in `README.md` ("The graph").
 
 ---
 
-## 6. Stage 4: `import.sh` and `schema.cypher`
+## 12. Stage 4: `import.sh` and `schema.cypher`
 
 `import.sh`:
 
@@ -261,7 +617,7 @@ The node and relationship properties are listed in `README.md` ("The graph").
 
 ---
 
-## 7. IDs
+## 13. IDs
 
 | Node | ID | Notes |
 |---|---|---|
@@ -276,7 +632,7 @@ The node and relationship properties are listed in `README.md` ("The graph").
 
 ---
 
-## 8. Configuration (`config.py`)
+## 14. Configuration (`config.py`)
 
 After changing a setting, rerun from the earliest stage it affects, then `import.sh`. Finished shards and parts are skipped, so delete that stage's output first.
 
@@ -298,7 +654,7 @@ Paths are anchored to the folder that holds `config.py`, so the scripts work fro
 
 ---
 
-## 9. Tests and the preflight gate
+## 15. Tests and the preflight gate
 
 `uv run pytest` runs about 300 tests in about 5 seconds, with no GPU, network or model downloads. The models are replaced by fakes (`FakeGliner` in `test_extract.py`, `FakeNLI` in `test_claims.py`, and the `fake_embed` and `fake_communities` fixtures).
 
@@ -344,7 +700,7 @@ The six checks are orphan chunks, entities without exactly one type label, branc
 
 ---
 
-## 10. Making common changes
+## 16. Making common changes
 
 ### Add an entity type
 
@@ -374,19 +730,41 @@ Add its sections and cue regex to `config.CUES` and a descriptive sentence to `c
 
 ---
 
-## 11. Troubleshooting
+## 17. Troubleshooting
+
+If `preflight.sh` fails, the lines above `preflight FAILED at stage: <stage>` show the error; look it up below. Section 15 explains what each stage checks.
+
+### Install and setup
+
+| Symptom | Cause and fix |
+|---|---|
+| `nvidia-smi` is not found | The NVIDIA driver isn't installed. Install it for your distribution, version 570 or newer. |
+| The CUDA check in section 3 prints `False`, or `extract.py` stops with a CUDA error while loading the models | There is no NVIDIA GPU, or the driver is older than 570. Check with `nvidia-smi`. |
+| `preflight.sh` prints `no GPU: skipping the gpu tests` | `nvidia-smi` isn't available, so extraction will fail at the next stage. Fix the driver first. |
+| `warning: VIRTUAL_ENV=... does not match the project environment path .venv` | Another virtual environment is active in your terminal. The warning is harmless; run `deactivate` to silence it. |
+| `permission denied while trying to connect to the Docker daemon socket` | Your user isn't in the `docker` group. Run `sudo usermod -aG docker $USER`, then log out and back in. |
+| `set NEO4J_PASSWORD` | Put a password of 8 or more characters in `.env` (section 3, step 6). |
+
+### Running the pipeline
 
 | Symptom | Cause and fix |
 |---|---|
 | `no papers in work/papers: run select_papers.py first` | Stage 1 hasn't run in this folder. |
 | `extract parts not finished: part-NNNN ...` | The build wants papers that extract hasn't processed. Run `extract.py` with the same `--max-papers`. |
 | `only N papers qualify (wanted M)` | Not enough shards. Raise or drop `--max-shards`. |
-| A config change has no visible effect | The stage reused its old output. Delete `work/extract/` (or `work/papers/`) and rerun; see section 8. |
+| A config change has no visible effect | The stage reused its old output. Delete `work/extract/` (or `work/papers/`) and rerun; see section 14. |
 | CUDA out of memory | Lower `--batch-size` or `--nli-batch-size`. Nothing catches OOM, on purpose. |
-| `download failed 3 times: ...` | Rate limit or network problem. Rerun; finished shards are skipped. Check `HF_TOKEN`. |
+| `download failed 3 times: ...` | Rate limit or network problem. Rerun; finished shards are skipped. Adding a Hugging Face token to `.env` raises the rate limit. |
 | `ValueError` from `validate_export` | A bug in an export frame. The message names the file and column. Nothing was written. |
-| `Neo4j did not start` | The container log tail is printed above the message. Often the heap or page cache doesn't fit in memory. |
-| `set NEO4J_PASSWORD` | Put a password of 8 or more characters in `.env`. |
 | preflight fails at `resume` | A rerun changed files, so a stage is no longer resumable. The printed diff shows which files. |
+
+### Neo4j
+
+| Symptom | Cause and fix |
+|---|---|
+| `Bind for 0.0.0.0:7474 failed: port is already allocated` (or 7687) | Another program, often another Neo4j container, uses the port. Find it with `docker ps` and stop it with `docker stop <name>`. |
+| `Neo4j did not start` | The container's log is printed above the message. Often the heap or page cache doesn't fit in memory; lower `NEO4J_HEAP` and `NEO4J_PAGECACHE`. Another cause is a changed `NEO4J_PASSWORD`: see the next row. |
+| You changed `NEO4J_PASSWORD` and now can't log in, or `import.sh` fails | Neo4j keeps the password from when `neo4j/` was first created and ignores later changes. Put the old password back in `.env`, or run `rm -rf neo4j` and then `./import.sh` to create a new database with the new password. |
+| http://localhost:7474 doesn't load | Neo4j isn't running. Start it with `docker start kg`, or run `./import.sh` if the container no longer exists. |
 
 The known limits of the extraction (noisy zero-shot entities, separate abbreviations, sparse reference ids) are listed under "Limitations" in `README.md`.
