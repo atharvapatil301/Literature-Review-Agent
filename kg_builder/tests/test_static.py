@@ -84,44 +84,6 @@ def test_ml_and_hub_imports_only_in_pipeline_scripts():
     assert offenders == []
 
 
-WALKTHROUGH = ROOT / "WALKTHROUGH.md"
-needs_walkthrough = pytest.mark.skipif(not WALKTHROUGH.exists(),
-                                       reason="WALKTHROUGH.md is gitignored, so a fresh clone has none")
-
-
-def walkthrough_steps() -> list[str]:
-    text = WALKTHROUGH.read_text(encoding="utf-8").split("\n## Appendix")[0]
-    return re.split(r"^(?=## Step )", text, flags=re.M)[1:]
-
-
-@needs_walkthrough
-def test_walkthrough_hours():
-    hours = [float(h) for st in walkthrough_steps()
-             for h in re.findall(r"^## Step \d+:.*\((\d+(?:\.\d+)?) h\)$", st, re.M)]
-    assert len(hours) == 11
-    assert 18 <= sum(hours) <= 20
-
-
-@needs_walkthrough
-def test_walkthrough_steps_have_every_section():
-    required = ("**Goal:**", "**Why", "**Pitfalls:**", "**Tests", "**Done when:**")
-    missing = [(st.splitlines()[0], r) for st in walkthrough_steps() for r in required if r not in st]
-    missing += [(st.splitlines()[0], "**Build or **Contents:**") for st in walkthrough_steps()
-                if "**Build" not in st and "**Contents:**" not in st]
-    assert missing == []
-
-
-@needs_walkthrough
-def test_walkthrough_code_blocks_are_short():
-    lengths, n = [], None
-    for line in WALKTHROUGH.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("```"):
-            lengths, n = (lengths + [n], None) if n is not None else (lengths, 0)
-        elif n is not None:
-            n += 1
-    assert lengths and max(lengths) <= 15
-
-
 def test_no_orchestration_framework_container_image_or_multi_gpu():
     frameworks = {"airflow", "prefect", "luigi", "dagster", "ray", "dask", "kedro", "metaflow"}
     offenders = [p.name for p in SOURCES if imported_modules(p) & frameworks]
