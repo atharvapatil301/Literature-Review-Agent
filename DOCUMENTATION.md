@@ -16,7 +16,7 @@ This document explains how the repository is organised, what everyone must know 
 6. [Components](#6-components)
    - 6.1 [Writer agent](#61-writer-agent): done
    - 6.2 [Citation checker](#62-citation-checker): done (code and tests); judge validation on the hand-labelled set pending
-   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, Graph agent not started
+   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, full 200k-paper graph built and imported, Graph agent not started
    - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): unassigned
    - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
 7. [Open decisions](#7-open-decisions)
@@ -359,7 +359,7 @@ g.add_conditional_edges("checker", route_after_check, {"revise": "writer", "done
 
 ### 6.3 Knowledge graph and Graph agent
 
-**Status:** the **KG builder is done** (code and tests, in `kg_builder/`). The **Graph agent is not started** (folder `src/litreview/kg/`, tests in `tests/kg/`). Remaining: the full ~200k-paper build on a GPU VM, frozen before any experiment run, then the Graph agent and its tools on top of it.
+**Status:** the **KG builder is done** (code and tests, in `kg_builder/`), and the **full graph is built**: 200,000 papers, imported into Neo4j on 2026-12-09 with every constraint and full-text index online and all six sanity checks at 0 (see [The current graph](#the-current-graph-full-build-2026-12-09)). The builder fixes made during the full run are on branch `kg/add-builder`, not yet merged into `main`. The **Graph agent is not started** (folder `src/litreview/kg/`, tests in `tests/kg/`). Remaining: merge `kg/add-builder`, freeze this build before any experiment run (keep its `out/*.csv.gz`, 2.7 GB; `./import.sh` rebuilds the database from them), then the Graph agent and its tools on top of it.
 
 **What it must do (from the proposal):** build a graph of papers and concepts from S2ORC, linked by citation, shared-concept and similarity edges. In the KG condition, the Graph agent takes the Search agent's candidates, adds them to the graph, traverses it to find more papers, and re-ranks the candidates.
 
@@ -384,13 +384,37 @@ uv run pytest                              # ~300 offline tests, no GPU or netwo
 
 After `./import.sh` the graph is served at `bolt://localhost:7687` (browser: `http://localhost:7474`, user `neo4j`, password `NEO4J_PASSWORD`).
 
+#### The current graph (full build, 2026-12-09)
+
+| Node | Count |
+|---|---|
+| `:Paper` | 200,000 |
+| `:ExternalWork` | 1,806,134 |
+| `:Author` | 506,019 |
+| `:Section` | 1,038,718 |
+| `:Chunk` | 1,773,637 |
+| `:Entity` | 5,788,535 |
+| `:Claim` | 412,666 |
+| `:Theme` | 220 (20 coarse, 200 fine) |
+| **All nodes / relationships** | **11,525,929 / 53,448,759** |
+
+Largest relationship types: `MENTIONED_IN` 14,094,449, `CITES` 5,229,453, `CO_MENTIONED` 1,605,997, `COUPLED` 717,746.
+
+Integrity: all 7 uniqueness constraints and the 3 full-text indexes are ONLINE, and every query in `checks.cypher` returns 0. One paper has no chunks: the extraction parts were cut before the duplicate below was dropped, so the 200,000th distinct paper was never extracted.
+
+Fixes made during the full run (on `kg/add-builder`):
+
+- **Duplicate papers.** S2ORC holds some `corpus_id`s in two shards. `extract.load_table` keeps the first copy, so the graph has exactly 200,000 distinct papers, and `build_graph.load_inputs` reads a paper that was extracted twice from its first part only.
+- **Author IDs.** S2ORC author strings carry email and affiliation lines after the name. The author ID is now the first line without emails, and "names" over 100 characters (`MAX_AUTHOR_CHARS`) are dropped as junk. Before, the longest ID was 21,505 bytes, over Neo4j's range-index key limit (8,164 UTF-8 bytes, measured on 5.26), so `schema.cypher` stopped at the `author_id` constraint and the later constraints were never created. The fix also merges people split by affiliation: 810,152 author IDs became 506,019.
+- **Missing constraints are caught.** `checks.cypher` now counts a uniqueness constraint that `schema.cypher` failed to create as a violation.
+
 #### The graph (what the Graph agent reads)
 
 | Node | Key | Properties |
 |---|---|---|
 | `:Work:Paper` | `work_id` = `s2:<corpus_id>` | title, abstract, doi, arxiv_id, acl_id |
 | `:Work:ExternalWork` | `work_id` = `doi:…`, `arxiv:…` or `t:<hash>` | title, doi, arxiv_id (a cited work outside the paper set) |
-| `:Author` | `author_id` = `a:<normalized name>` | name |
+| `:Author` | `author_id` = `a:<normalized name>` | name (first line of the S2ORC author string, emails removed; same name = same node) |
 | `:Section`, `:Chunk` | `s2:<cid>#s<i>`, `s2:<cid>#c<i>` | section_type, heading / text, start, end |
 | `:Entity:<Method\|Task\|Dataset\|Metric\|Model>` | `entity_id` = `e:<normalized name>` | name, aliases, df (number of papers) |
 | `:Claim` | `claim_id` = `s2:<cid>#k<i>` | text, type (contribution, finding, limitation, future_work), score |
@@ -547,6 +571,7 @@ pipeline = g.compile()
 
 | Date | Change |
 |---|---|
+| 2026-12-09 | Full 200k-paper graph built and imported; recorded its size, integrity checks and the builder fixes from the full run (6.3). |
 | 2026-11-30 | Added `kg_builder/` (offline S2ORC → Neo4j KG builder) as a standalone subproject; documented its graph and how the Graph agent should use it (6.3). |
 | 2026-11-30 | Added the Citation checker (`src/litreview/checker/`); `check_history` in `PipelineState`; documented it in 6.2. |
 
