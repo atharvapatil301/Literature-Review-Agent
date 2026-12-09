@@ -396,7 +396,7 @@ work/papers/<shard>.parquet             contract C1: one row per kept paper
 work/extract/part-NNNN.*.parquet        contract C2: four files per part, then part-NNNN.done
   |  build_graph.py     GPU or CPU      merge entities, resolve citations, coupling, themes, co-mentions
   v
-work/graph/*.parquet (14 frames)  ->  out/*.csv.gz (23 import files)
+out/*.csv.gz                            23 import files (8 node, 15 relationship)
   |  import.sh          Docker          neo4j-admin bulk import, then schema.cypher
   v
 Neo4j 5.26, container "kg", bolt://localhost:7687
@@ -424,7 +424,7 @@ Model imports stay inside the functions that need them, so the test suite runs w
 - **Reads only the previous stage's files.** Any stage can be rerun on its own.
 - **Resumable.** `select_papers.py` skips shards whose output exists. `extract.py` skips parts whose `.done` marker covers the papers it needs. `build_graph.py` and `import.sh` are not incremental; they always rerun whole.
 - **Crash-safe writes.** Every output is written under a `.tmp` name and renamed with `os.replace`. In stage 2 the `.done` marker is written last. An interrupted run never leaves a half-written file that looks finished.
-- **One definition of "which papers".** `extract.load_table(n)` returns the first n papers in sorted shard order. Stages 2 and 3 both use it, so `--max-papers` selects the same papers in every stage.
+- **One definition of "which papers".** `extract.load_table(n)` returns the first n distinct papers in sorted shard order (S2ORC repeats some corpus_ids across shards; the first copy wins). Stages 2 and 3 both use it, so `--max-papers` selects the same papers in every stage.
 - **Offsets are character offsets into the paper's `text`.** `clean()` replaces each control character with one space, so it never shifts an offset. Section, chunk, mention, relation and claim offsets all index the same string.
 - **Deterministic.** Inputs are sorted, sorts are stable, k-means uses `random_state=0`, and ties are broken alphabetically. The same input gives the same IDs.
 - **Bad data is counted, not fatal.** A malformed paper, or bad model output for one chunk, is skipped and counted, and the first error per shard or part is printed. Each stage ends with a `processed ... skipped ... failed` line, which `preflight.sh` requires.
@@ -513,8 +513,7 @@ The hypotheses describe the sentence ("This sentence describes work the authors 
 
 1. `load_inputs()`: the first N papers (C1) and their extraction parts (C2). It refuses to start if any part is missing or holds too few papers.
 2. `build_frames()`: every graph frame. It is pure: no files and no models, except the `embed_fn` passed in.
-3. `write_frames()`: the 14 frames to `work/graph/*.parquet`. These are handy for analysis in pandas without Neo4j.
-4. `export()`: the 23 import files to `out/*.csv.gz`.
+3. `export()`: the 23 import files to `out/*.csv.gz`.
 
 The steps inside `build_frames()`:
 
@@ -574,7 +573,7 @@ A claim is `ABOUT` every entity whose mention lies wholly inside the claim's spa
 `validate_export` checks everything that can be checked without Neo4j and raises `ValueError` on the first problem:
 
 - every header field uses import syntax,
-- no NUL bytes, and all text is valid UTF-8,
+- no NUL bytes,
 - closed sets: entity labels, relationship types, claim types, `CITES.method` and section types,
 - node ids are non-empty and unique within each ID space,
 - every relationship endpoint exists in its ID space.
@@ -623,7 +622,7 @@ The node and relationship properties are listed in `README.md` ("The graph").
 |---|---|---|
 | Paper | `s2:<corpus_id>` | |
 | External work | `doi:<doi>`, `arxiv:<id>` or `t:<16 hex chars>` | DOI normalized and lowercased; `t:` is a SHA-1 of the normalized title |
-| Author | `a:<normalized name>` | no disambiguation: two people with the same name are one node |
+| Author | `a:<normalized name>` | no disambiguation: two people with the same name are one node. The name is the first line of the S2ORC author string without emails; longer than `MAX_AUTHOR_CHARS` (100) is dropped as junk |
 | Section | `s2:<corpus_id>#s<i>` | i = position among the paper's sections |
 | Chunk | `s2:<corpus_id>#c<i>` | i = position among the paper's chunks |
 | Claim | `s2:<corpus_id>#k<i>` | i = order by start offset within the paper |
@@ -665,8 +664,8 @@ Paths are anchored to the folder that holds `config.py`, so the scripts work fro
 | `test_extract.py` | entity and relation filters, offsets and quotes, chunk numbering, part files and markers, crash and disk-full behaviour, workers |
 | `test_claims.py` | cue sections, NLI batching, type choice and the threshold |
 | `test_build.py` | citation rules, coupling, normalization and merging, themes, co-mentions, `about`, `build_frames` end to end, input checks of `run` |
-| `test_csv_contract.py` | the 23 files against the import rules: headers, IDs, closed sets, quoting and non-ASCII text, `validate_export` |
-| `test_config.py` | config values, and that importing `config` doesn't load torch |
+| `test_csv_contract.py` | `validate_export` (headers, IDs, closed sets), the 23 files and the `import.sh` lines that load them, quoting and non-ASCII text |
+| `test_config.py` | the closed sets of entity labels and relation types |
 | `test_static.py` | source-scan rules (below) |
 | `test_gpu.py` | run with `uv run pytest -m gpu`: golden tests against the real models |
 
@@ -677,14 +676,11 @@ Paths are anchored to the folder that holds `config.py`, so the scripts work fro
 - a test asserts nothing (and doesn't use `pytest.raises`),
 - any code catches `OutOfMemoryError`,
 - a helper listed in `SINGLE_DEF` is defined in more than one file (`clean` lives only in `textutils.py`, `normalize`, `norm_doi`, `validate_export` and others only in `build_graph.py`),
-- `textutils.py` imports torch, transformers or the Hugging Face Hub; ML or Hub imports appear outside the three pipeline scripts; or Hub downloads happen outside `select_papers.py`,
+- ML or Hub imports appear outside the three pipeline scripts, or Hub downloads happen outside `select_papers.py`,
 - a Hugging Face token appears in any source or test file,
 - the code uses an orchestration framework, a Dockerfile or compose file, or multi-GPU code,
-- `import.sh` doesn't load all 23 exported files with the labels and types `build_graph.py` declares, or lacks `--bad-tolerance=0`,
 - `schema.cypher` lacks a uniqueness constraint per node key or one of the three full-text indexes,
 - `checks.cypher` doesn't have exactly the six sanity queries, each returning one `(check, violations)` row.
-
-Three more tests check the structure of `WALKTHROUGH.md` (step hours, required sections, short code blocks); they are skipped when the file is absent.
 
 **Preflight** (`./preflight.sh`, about 3 minutes, needs a GPU and Docker) runs these stages and stops at the first failure with `preflight FAILED at stage: <stage>`:
 
@@ -692,9 +688,9 @@ Three more tests check the structure of `WALKTHROUGH.md` (step hours, required s
 2. **pipeline:** select (3 shards), extract and build on 200 papers.
 3. **resume:** rerunning select and extract must not change a single file.
 4. **import:** `./import.sh`.
-5. **checks:** `checks.cypher` must return six rows, all 0, and the `:Paper` count must equal the rows in `papers.csv.gz`.
+5. **checks:** `checks.cypher` must return six rows, all 0, and the `:Paper` count must equal N (200).
 
-The six checks are orphan chunks, entities without exactly one type label, branching `NEXT_CHUNK` chains, papers without sections, claims without evidence, and indexes not online. Each query counts first and names the row afterwards, because `RETURN 'x' AS check, count(c)` groups by the literal and returns no row at all when nothing matches, which would look the same as a check that never ran.
+The six checks are orphan chunks, entities without exactly one type label, branching `NEXT_CHUNK` chains, papers without sections, claims without evidence, and indexes not online or missing (each of the 7 uniqueness constraints must exist). Each query counts first and names the row afterwards, because `RETURN 'x' AS check, count(c)` groups by the literal and returns no row at all when nothing matches, which would look the same as a check that never ran.
 
 `tests/test_preflight_faults.sh` (slow, run by hand) proves the gate can fail. It copies the project three times and injects one fault per copy: a failing test, an extra file at the resume check, and an orphan chunk. Each must be caught at the right stage. It removes the `kg` container, so run `./import.sh` afterwards.
 
@@ -708,7 +704,7 @@ The six checks are orphan chunks, entities without exactly one type label, branc
 2. `config.FAMILY`, plus `DOMAIN_RANGE` for every relation that should accept the new type.
 3. `checks.cypher`: add the label to the list in the `entity_sublabels` check.
 4. Update the node table in `README.md`.
-5. Delete `work/extract/`, then rerun extract, build and import. `validate_export` picks up the new label from `ENTITY_TYPES` by itself.
+5. Delete `work/extract/`, then rerun extract, build and import. `validate_export` picks up the new label from `ENTITY_LABELS` by itself.
 
 ### Add a relation type
 
@@ -723,8 +719,8 @@ Add its sections and cue regex to `config.CUES` and a descriptive sentence to `c
 ### Add a node or relationship file
 
 1. Build its frame in `build_frames()`, or derive it in `graph_files()`, with neo4j-admin headers (`_rel()` builds relationship frames).
-2. Register it in `NODE_LABELS` or `REL_TYPES`.
-3. Add the matching `--nodes=` or `--relationships=` line to `import.sh`. `test_static.py` checks that the script and the two dicts agree, and `test_static.py` and `test_csv_contract.py` both expect 23 files: update those counts.
+2. Register it in `NODE_LABELS` or `REL_TYPES` in `tests/test_csv_contract.py`.
+3. Add the matching `--nodes=` or `--relationships=` line to `import.sh`. `test_csv_contract.py` checks that the script and the two dicts agree; it and `test_build.py` expect 23 files: update those counts.
 4. For a node file, add a uniqueness constraint to `schema.cypher` and to the expected set in `test_static.py`.
 5. Update the graph tables in `README.md` and in section 6.3 of `../DOCUMENTATION.md`.
 

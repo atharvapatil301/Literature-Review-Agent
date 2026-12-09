@@ -13,5 +13,7 @@ WITH count(p) AS violations RETURN 'papers_without_section' AS check, violations
 MATCH (c:Claim) WHERE NOT (c)-[:EVIDENCED_BY]->()
 WITH count(c) AS violations RETURN 'claims_without_evidence' AS check, violations;
 
-SHOW INDEXES YIELD state
-RETURN 'indexes_online' AS check, sum(CASE WHEN state <> 'ONLINE' THEN 1 ELSE 0 END) AS violations;
+// 7 = the uniqueness constraints in schema.cypher, so a constraint it failed to create is a violation
+SHOW INDEXES YIELD state, owningConstraint
+RETURN 'indexes_online' AS check,
+       sum(CASE WHEN state <> 'ONLINE' THEN 1 ELSE 0 END) + (7 - count(owningConstraint)) AS violations;

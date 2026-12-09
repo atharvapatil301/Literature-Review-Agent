@@ -80,6 +80,15 @@ def test_text_cap_cuts_at_last_sentence_end(total, expected_len):
     assert content.startswith(text[secs[1]["start"]:secs[1]["end"]])
 
 
+@pytest.mark.parametrize("gap", [2, 1, 0])
+def test_no_section_starts_at_or_past_the_cap(gap):
+    content = "x" * (config.MAX_CHARS - gap - len(ABSTRACT) - 2)
+    text, secs = sp.build_text(ABSTRACT, [{"title": "Introduction", "content": content},
+                                          {"title": "Results", "content": "More text here."}])
+    assert len(text) == config.MAX_CHARS - gap
+    assert [s["type"] for s in secs] == ["abstract", "introduction"]
+
+
 def test_text_cap_hard_cuts_without_sentence_end():
     text, secs = sp.build_text(ABSTRACT, [{"title": "Introduction", "content": "z" * 20_000}])
     assert len(text) == config.MAX_CHARS

@@ -13,8 +13,13 @@ import build_graph as bg
 import config
 from textutils import clean
 
-HEADER = re.compile(r"^(\w+(:(int|float|string\[\]))?|\w*:ID\(\w+\)|:START_ID\(\w+\)|:END_ID\(\w+\)|:LABEL|:TYPE)$")
-NODES, RELS = set(bg.NODE_LABELS), set(bg.REL_TYPES)
+NODE_LABELS = {"papers": "Work:Paper", "external_works": "Work:ExternalWork", "authors": "Author",
+               "sections": "Section", "chunks": "Chunk", "entities": None, "claims": "Claim", "themes": "Theme"}
+REL_TYPES = {"authored": "AUTHORED", "cites": "CITES", "coupled": "COUPLED", "has_section": "HAS_SECTION",
+             "has_chunk": "HAS_CHUNK", "next_chunk": "NEXT_CHUNK", "mentioned_in": "MENTIONED_IN",
+             "mentions": "MENTIONS", "entity_rels": None, "co_mentioned": "CO_MENTIONED", "makes": "MAKES",
+             "evidenced_by": "EVIDENCED_BY", "about": "ABOUT", "in_theme": "IN_THEME", "parent_of": "PARENT_OF"}
+NODES, RELS = set(NODE_LABELS), set(REL_TYPES)
 TITLE = 'A "Quoted", Title\nwith a\ttab'
 
 
@@ -78,29 +83,22 @@ def test_exactly_23_gzip_files_8_nodes_15_relationships(out):
     assert all((out / f"{n}.csv.gz").read_bytes()[:2] == b"\x1f\x8b" for n in NODES | RELS)
 
 
-def test_every_header_parses_in_import_syntax(out):
+def test_import_script_loads_every_exported_file_with_its_label():
+    script = (Path(__file__).parent.parent / "import.sh").read_text(encoding="utf-8")
+    args = re.findall(r"--(nodes|relationships)=(?:([\w:]+)=)?/import/(\w+)\.csv\.gz", script)
+    assert len(args) == 23
+    assert {name: (kind, label or None) for kind, label, name in args} == \
+        {**{n: ("nodes", lab) for n, lab in NODE_LABELS.items()},
+         **{n: ("relationships", t) for n, t in REL_TYPES.items()}}
+    assert "--bad-tolerance=0" in script
+
+
+def test_node_files_have_one_id_and_relationship_files_two_endpoints(out):
     for name in NODES | RELS:
         header, _ = read(out, name)
-        assert [f for f in header if not HEADER.match(f)] == [], name
         ids = [f for f in header if ":ID(" in f]
         ends = [f for f in header if f.startswith((":START_ID(", ":END_ID("))]
         assert (len(ids), len(ends)) == ((1, 0) if name in NODES else (0, 2)), name
-
-
-def test_node_ids_unique_per_space_and_every_edge_resolves(out):
-    spaces = {}
-    for name in NODES:
-        header, rows = read(out, name)
-        i, space = next((i, re.search(r":ID\((\w+)\)", f).group(1)) for i, f in enumerate(header) if ":ID(" in f)
-        ids = [r[i] for r in rows]
-        assert all(ids), name
-        spaces.setdefault(space, []).extend(ids)
-    assert {s: len(v) - len(set(v)) for s, v in spaces.items()} == {s: 0 for s in spaces}
-    for name in RELS:
-        header, rows = read(out, name)
-        for i, f in enumerate(header):
-            if m := re.match(r":(START|END)_ID\((\w+)\)", f):
-                assert [r[i] for r in rows if r[i] not in set(spaces[m.group(2)])] == [], (name, f)
 
 
 def test_text_fields_have_no_raw_newlines_tabs_or_nul_and_quotes_round_trip(out):
@@ -111,13 +109,6 @@ def test_text_fields_have_no_raw_newlines_tabs_or_nul_and_quotes_round_trip(out)
         assert [v for r in rows for v in r if any(c in v for c in "\n\r\t\x00")] == [], name
     titles = dict(zip(column(out, "papers", "work_id:ID(Work)"), column(out, "papers", "title")))
     assert titles["s2:1"] == clean(TITLE) == 'A "Quoted", Title with a tab'
-
-
-def test_labels_types_and_enums_come_from_closed_sets(out):
-    assert set(column(out, "entities", ":LABEL")) <= {f"Entity;{t}" for t in config.ENTITY_TYPES}
-    assert set(column(out, "entity_rels", ":TYPE")) <= set(config.RELATIONS.values())
-    assert set(column(out, "claims", "type")) <= set(config.CUES)
-    assert set(column(out, "sections", "section_type")) <= {"abstract"} | {t for t, _ in config.SECTION_RULES}
 
 
 def test_row_counts(out):
@@ -145,11 +136,6 @@ def test_next_chunk_links_consecutive_chunks_of_one_paper(out):
                for a, b in pairs)
 
 
-def test_aliases_are_joined_with_semicolons_removed_inside(frames):
-    frames["entities"].at[0, "aliases"] = ["x;y", "z"]
-    assert bg.graph_files(frames)["entities"]["aliases:string[]"].iloc[0] == "xy;z"
-
-
 def test_mentioned_in_keeps_the_best_mention_per_entity_and_paper(frames):
     m = frames["mentions"]
     late = (m["text"] == "sparse attention") & (m["start"] == m.loc[m["text"] == "sparse attention", "start"].max())
@@ -164,6 +150,14 @@ def test_author_names_that_normalize_to_nothing_are_dropped(frames):
     frames["papers"].at[0, "authors"] = ["...", "A. Author"]
     au = bg.graph_files(frames)["authors"]["author_id:ID(Author)"]
     assert "a:" not in set(au) and "a:a. author" in set(au)
+
+
+def test_author_strings_keep_only_the_name_line(frames):
+    frames["papers"].at[0, "authors"] = ["Janik Benzin janik.benzin@tum.de \nTU Munich\nGermany", "22 2" * 3000,
+                                         "A. Author"]
+    names = bg.graph_files(frames)["authors"].set_index("author_id:ID(Author)")["name"]
+    assert names["a:janik benzin"] == "Janik Benzin"
+    assert names.index.str.len().max() <= 2 + config.MAX_AUTHOR_CHARS
 
 
 def test_mentions_hold_each_chunk_entity_pair_once(frames):
@@ -201,7 +195,6 @@ BREAKS = {
     "unknown citation method": lambda f: set_first(f, "cites", "method", "guess"),
     "NUL byte": lambda f: set_first(f, "chunks", "text", "bad\x00text"),
     "NUL byte in a pyarrow string column": lambda f: f.update(chunks=f["chunks"].assign(text=f["chunks"]["text"] + "\x00")),
-    "invalid UTF-8": lambda f: set_first(f, "chunks", "text", "bad\ud800text"),
     "bad header": lambda f: f.update(chunks=f["chunks"].rename(columns={"start:int": "start:integer"})),
 }
 

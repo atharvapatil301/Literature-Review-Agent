@@ -50,8 +50,7 @@ rows=$(grep -c '^"' <<<"$result" || true)
 [ "$rows" = 6 ] || fail "expected 6 check rows, got $rows"
 awk -F', ' '$1 != "check" && $2 != 0 {bad = 1} END {exit bad}' <<<"$result" || fail "a check reported violations"
 papers=$(cypher "MATCH (p:Paper) RETURN count(p)" | tail -1)
-expected=$(zcat out/papers.csv.gz | tail -n +2 | wc -l)
-[ "$papers" = "$expected" ] || fail "Paper nodes: $papers, expected $expected"
+[ "$papers" = "$N" ] || fail "Paper nodes: $papers, expected $N"
 echo "Paper nodes: $papers"
 
 STAGE=done

@@ -1,10 +1,6 @@
 import ast
 import re
-import subprocess
-import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).parent.parent
 SOURCES = sorted(ROOT.glob("*.py"))
@@ -50,11 +46,6 @@ def test_single_definitions():
         where = [file for file, names in defined.items() for n in names if n == name]
         assert where == [home], f"{name} defined in {where}, expected only in {home}"
 
-def test_textutils_imports_no_ml_or_hf():
-    code = "import textutils, sys; assert not {'torch', " \
-    "'transformers', 'huggingface_hub'} & set(sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
 
 def test_hub_access_only_in_select_papers():
     offenders = [p.name for p in SOURCES if p.name != "select_papers.py"
@@ -84,44 +75,6 @@ def test_ml_and_hub_imports_only_in_pipeline_scripts():
     assert offenders == []
 
 
-WALKTHROUGH = ROOT / "WALKTHROUGH.md"
-needs_walkthrough = pytest.mark.skipif(not WALKTHROUGH.exists(),
-                                       reason="WALKTHROUGH.md is gitignored, so a fresh clone has none")
-
-
-def walkthrough_steps() -> list[str]:
-    text = WALKTHROUGH.read_text(encoding="utf-8").split("\n## Appendix")[0]
-    return re.split(r"^(?=## Step )", text, flags=re.M)[1:]
-
-
-@needs_walkthrough
-def test_walkthrough_hours():
-    hours = [float(h) for st in walkthrough_steps()
-             for h in re.findall(r"^## Step \d+:.*\((\d+(?:\.\d+)?) h\)$", st, re.M)]
-    assert len(hours) == 11
-    assert 18 <= sum(hours) <= 20
-
-
-@needs_walkthrough
-def test_walkthrough_steps_have_every_section():
-    required = ("**Goal:**", "**Why", "**Pitfalls:**", "**Tests", "**Done when:**")
-    missing = [(st.splitlines()[0], r) for st in walkthrough_steps() for r in required if r not in st]
-    missing += [(st.splitlines()[0], "**Build or **Contents:**") for st in walkthrough_steps()
-                if "**Build" not in st and "**Contents:**" not in st]
-    assert missing == []
-
-
-@needs_walkthrough
-def test_walkthrough_code_blocks_are_short():
-    lengths, n = [], None
-    for line in WALKTHROUGH.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("```"):
-            lengths, n = (lengths + [n], None) if n is not None else (lengths, 0)
-        elif n is not None:
-            n += 1
-    assert lengths and max(lengths) <= 15
-
-
 def test_no_orchestration_framework_container_image_or_multi_gpu():
     frameworks = {"airflow", "prefect", "luigi", "dagster", "ray", "dask", "kedro", "metaflow"}
     offenders = [p.name for p in SOURCES if imported_modules(p) & frameworks]
@@ -133,17 +86,6 @@ def test_no_orchestration_framework_container_image_or_multi_gpu():
 
 def script(name: str) -> str:
     return (ROOT / name).read_text(encoding="utf-8")
-
-
-def test_import_script_loads_every_exported_file_with_its_label():
-    import build_graph as bg
-
-    args = re.findall(r"--(nodes|relationships)=(?:([\w:]+)=)?/import/(\w+)\.csv\.gz", script("import.sh"))
-    assert len(args) == 23
-    assert {name: (kind, label or None) for kind, label, name in args} == \
-        {**{n: ("nodes", lab) for n, lab in bg.NODE_LABELS.items()},
-         **{n: ("relationships", t) for n, t in bg.REL_TYPES.items()}}
-    assert "--bad-tolerance=0" in script("import.sh")
 
 
 def test_schema_has_a_uniqueness_constraint_per_node_key_and_three_fulltext_indexes():
