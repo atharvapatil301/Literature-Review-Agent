@@ -49,33 +49,33 @@ class FakeNLI:
 
 @pytest.mark.parametrize("score, kept", [(0.69, False), (0.70, True), (0.71, True)])
 def test_threshold_boundary(score, kept):
-    out = claims.classify_claims(FakeNLI({"finding": score}), [("s", ["finding"])])
+    out = claims.classify_claims(FakeNLI({"finding": score}), [("s", ["finding"])], batch_size=64)
     assert out == ([("finding", score)] if kept else [None])
 
 
 def test_argmax_type_wins_and_only_entailment_column_counts():
     nli = FakeNLI({"contribution": 0.75, "finding": 0.9})
-    assert claims.classify_claims(nli, [("s", ["finding", "contribution"])]) == [("finding", 0.9)]
-    assert claims.classify_claims(nli, [("s", ["contribution", "finding"])]) == [("finding", 0.9)]
+    assert claims.classify_claims(nli, [("s", ["finding", "contribution"])], batch_size=64) == [("finding", 0.9)]
+    assert claims.classify_claims(nli, [("s", ["contribution", "finding"])], batch_size=64) == [("finding", 0.9)]
 
 
 def test_one_predict_call_for_many_sentences():
     nli = FakeNLI({"finding": 0.8, "limitation": 0.2})
-    out = claims.classify_claims(nli, [("a", ["finding"]), ("b", ["limitation"]), ("c", ["finding"])])
+    out = claims.classify_claims(nli, [("a", ["finding"]), ("b", ["limitation"]), ("c", ["finding"])], batch_size=64)
     assert out == [("finding", 0.8), None, ("finding", 0.8)]
     assert len(nli.calls) == 1
 
 
 def test_no_items_means_no_model_call():
     nli = FakeNLI({})
-    assert claims.classify_claims(nli, []) == []
+    assert claims.classify_claims(nli, [], batch_size=64) == []
     assert nli.calls == []
 
 
 def test_scores_stay_aligned_when_sentences_have_several_types():
     nli = FakeNLI({"contribution": 0.75, "finding": 0.9, "limitation": 0.8})
     items = [("a", ["contribution", "finding"]), ("b", ["limitation"])]
-    assert claims.classify_claims(nli, items) == [("finding", 0.9), ("limitation", 0.8)]
+    assert claims.classify_claims(nli, items, batch_size=64) == [("finding", 0.9), ("limitation", 0.8)]
 
 
 def test_space_limitations_is_not_a_limitation_claim():

@@ -21,10 +21,6 @@ def text_or_none(x) -> str | None:
     return x if isinstance(x, str) and x else None
 
 
-def work_id(corpus_id: int) -> str:
-    return f"s2:{corpus_id}"
-
-
 def work_ids(corpus_ids: pd.Series) -> pd.Series:
     return "s2:" + corpus_ids.astype(str)
 
@@ -71,7 +67,7 @@ def resolve_citations(papers_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     """CITES edges (src, dst, method) to subset Papers or ExternalWorks, plus the ExternalWork rows."""
     by_doi, by_arxiv, titles = {}, {}, defaultdict(list)
     for p in papers_df.itertuples():
-        wid = work_id(p.corpus_id)
+        wid = f"s2:{p.corpus_id}"
         if doi := text_or_none(p.doi):
             by_doi[norm_doi(doi)] = wid
         if arxiv := text_or_none(p.arxiv_id):
@@ -83,7 +79,7 @@ def resolve_citations(papers_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
 
     rows, external = [], {}
     for p in papers_df.itertuples():
-        src = work_id(p.corpus_id)
+        src = f"s2:{p.corpus_id}"
         for ref in p.references if p.references is not None else []:
             text = text_or_none(ref.get("text")) or ""
             doi, arxiv, segs = find_doi(ref), find_arxiv(text), title_segments(text)
@@ -124,7 +120,7 @@ def coupling(cites_df: pd.DataFrame, n_papers: int, block_rows: int = 10_000) ->
     cols = ["a", "b", "shared", "weight"]
     citers = cites_df.groupby("dst")["src"].nunique()
     keep = citers[citers <= config.COUPLING_MAX_FRAC * n_papers].index
-    c = cites_df[cites_df["dst"].isin(keep)].drop_duplicates(["src", "dst"])
+    c = cites_df[cites_df["dst"].isin(keep)]
     if c.empty:
         return pd.DataFrame(columns=cols)
     papers = np.array(sorted(c["src"].unique(), key=lambda w: int(w.split(":")[1])))
@@ -172,11 +168,11 @@ def _trim(s: str) -> str:
 
 
 def normalize(name: str) -> str:
-    """NFKC, single spaces, edge punctuation off (C++ and C# survive), a trailing "(ABBR)" off, lowercase.
+    """NFKC, control characters to spaces, single spaces, edge punctuation off (C++ and C# survive), a trailing "(ABBR)" off, lowercase.
 
     Only the long form absorbs its definition: "Latent Dirichlet Allocation (LDA)" joins "Latent Dirichlet
     Allocation", but a bare "LDA" stays apart, because an abbreviation can stand for several things."""
-    s = _trim(" ".join(unicodedata.normalize("NFKC", name).split()))
+    s = _trim(" ".join(clean(unicodedata.normalize("NFKC", name)).split()))
     return _trim(_ABBR_DEF.sub(r"\1", s)).lower()
 
 
@@ -294,8 +290,6 @@ def co_mentions(mentions_df: pd.DataFrame, block: int = 10_000) -> pd.DataFrame:
         pairs = b.merge(b, on=["paper_id", "chunk_idx"])
         pairs = pairs.loc[pairs["e_x"] < pairs["e_y"], ["paper_id", "e_x", "e_y"]].drop_duplicates()
         counts.append(pairs.groupby(["e_x", "e_y"]).size())
-    if not counts:
-        return pd.DataFrame(columns=["a", "b", "count"])
     c = pd.concat(counts).groupby(level=[0, 1]).sum().rename("count").reset_index()
     c = c[c["count"] >= config.CO_MENTION_MIN]
     a, b = names[c["e_x"].to_numpy()].to_numpy(), names[c["e_y"].to_numpy()].to_numpy()
@@ -348,14 +342,6 @@ def build_frames(papers_df: pd.DataFrame, extract_frames: dict[str, pd.DataFrame
     }
 
 
-NODE_LABELS = {"papers": "Work:Paper", "external_works": "Work:ExternalWork", "authors": "Author",
-               "sections": "Section", "chunks": "Chunk", "entities": None, "claims": "Claim", "themes": "Theme"}
-REL_TYPES = {"authored": "AUTHORED", "cites": "CITES", "coupled": "COUPLED", "has_section": "HAS_SECTION",
-             "has_chunk": "HAS_CHUNK", "next_chunk": "NEXT_CHUNK", "mentioned_in": "MENTIONED_IN",
-             "mentions": "MENTIONS", "entity_rels": None, "co_mentioned": "CO_MENTIONED", "makes": "MAKES",
-             "evidenced_by": "EVIDENCED_BY", "about": "ABOUT", "in_theme": "IN_THEME", "parent_of": "PARENT_OF"}
-
-
 HEADER_FIELD = re.compile(r"^(\w+(:(int|float|string\[\]))?|\w*:ID\(\w+\)|:START_ID\(\w+\)|:END_ID\(\w+\)|:LABEL|:TYPE)$")
 
 
@@ -370,11 +356,13 @@ def graph_files(f: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     sec = p[["work_id", "sections"]].explode("sections").dropna(subset=["sections"])
     sec = sec.assign(section_id=sec["work_id"] + "#s" + sec.groupby("work_id").cumcount().astype(str))
     au = p[["work_id", "authors"]].explode("authors").dropna(subset=["authors"])
-    au = au.assign(position=au.groupby("work_id").cumcount(), author_id="a:" + au["authors"].map(normalize))
-    au = au[au["author_id"] != "a:"].drop_duplicates(["author_id", "work_id"])
+    # S2ORC appends email and affiliation lines to the name: keep the first line, minus emails
+    name = au["authors"].str.split("\n", n=1).str[0].str.replace(r"\S*@\S*", "", regex=True).str.strip()
+    au = au.assign(authors=name, position=au.groupby("work_id").cumcount(), author_id="a:" + name.map(normalize))
+    au = au[au["author_id"].str.len().between(3, 2 + config.MAX_AUTHOR_CHARS)].drop_duplicates(["author_id", "work_id"])
     names = _top(au, "author_id", "authors").groupby("author_id")["authors"].first()
     e = f["entities"]
-    aliases = e["aliases"].map(lambda xs: ";".join(a for a in (x.replace(";", "") for x in xs) if a))
+    aliases = e["aliases"].map(";".join)
     chunk_of = _key(m, "c", "chunk_idx")
     best = m.sort_values(["entity_id", "paper_id", "score", "start"], ascending=[True, True, False, True])
     best = best.drop_duplicates(["entity_id", "paper_id"])
@@ -430,17 +418,9 @@ def sanitize(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _utf8_ok(v) -> bool:
-    try:
-        v.encode("utf-8")
-        return True
-    except UnicodeEncodeError:
-        return False
-
-
 def validate_export(files: dict[str, pd.DataFrame]) -> None:
     """Every import rule that can be checked without Neo4j. Raises ValueError on the first violation."""
-    closed = {":LABEL": {f"Entity;{t}" for t in config.ENTITY_TYPES}, ":TYPE": set(config.RELATIONS.values())}
+    closed = {":LABEL": {f"Entity;{t}" for t in config.ENTITY_LABELS}, ":TYPE": set(config.RELATIONS.values())}
     enums = {("claims", "type"): set(config.CUES), ("cites", "method"): {"doi", "arxiv", "title"},
              ("sections", "section_type"): {"abstract"} | {t for t, _ in config.SECTION_RULES}}
     spaces: dict[str, list] = defaultdict(list)
@@ -451,13 +431,7 @@ def validate_export(files: dict[str, pd.DataFrame]) -> None:
             s = df[col]
             if pd.api.types.is_numeric_dtype(s):
                 continue
-            if s.dtype == object:
-                strings = [v for v in s if isinstance(v, str)]
-                if any("\x00" in v for v in strings):
-                    raise ValueError(f"{name}.{col}: NUL byte")
-                if not all(map(_utf8_ok, strings)):
-                    raise ValueError(f"{name}.{col}: not valid UTF-8")
-            elif s.str.contains("\x00", regex=False, na=False).any():
+            if s.str.contains("\x00", regex=False, na=False).any():
                 raise ValueError(f"{name}.{col}: NUL byte")
             allowed = closed.get(col) or enums.get((name, col))
             if allowed is not None and (extra := set(s.dropna()) - allowed):
@@ -504,27 +478,25 @@ def load_inputs(n: int) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     if missing:
         raise SystemExit(f"extract parts not finished: {', '.join(missing)} (run extract.py first)")
     keep = set(papers["corpus_id"])
+
+    def read(name, columns=None):
+        tables = [pq.read_table(part_files(k)[0][name], columns=columns) for k in parts]
+        return pa.concat_tables([t.append_column("part", pa.array(np.full(t.num_rows, k, dtype=np.int32)))
+                                 for k, t in zip(parts, tables)]).to_pandas()
+
+    # parts extracted before load_table dropped repeated corpus_ids hold such a paper twice: use its first part
+    first = read("chunks", ["paper_id"]).groupby("paper_id")["part"].min()
     frames = {}
     for name in PARTS:
-        df = pa.concat_tables([pq.read_table(part_files(k)[0][name]) for k in parts]).to_pandas()
-        frames[name] = df[df["paper_id"].isin(keep)].reset_index(drop=True)
+        df = read(name)
+        ok = df["paper_id"].isin(keep) & (df["part"] == df["paper_id"].map(first))
+        frames[name] = df[ok].drop(columns="part").reset_index(drop=True)
     return papers, frames
-
-
-def write_frames(frames: dict[str, pd.DataFrame]) -> None:
-    config.GRAPH_DIR.mkdir(parents=True, exist_ok=True)
-    for name, df in frames.items():
-        dest = config.GRAPH_DIR / f"{name}.parquet"
-        tmp = dest.with_suffix(".tmp")
-        df.to_parquet(tmp, index=False)
-        os.replace(tmp, dest)
 
 
 def run(n: int, embed_fn, communities=None) -> dict:
     papers, frames = load_inputs(n)
-    graph = build_frames(papers, frames, embed_fn, communities)
-    write_frames(graph)
-    export(graph, config.OUT_DIR)
+    export(build_frames(papers, frames, embed_fn, communities), config.OUT_DIR)
     return {"papers": len(papers), "parts": len(part_ranges(len(papers), config.PART_SIZE)),
             "papers_without_chunks": len(set(papers["corpus_id"]) - set(frames["chunks"]["paper_id"]))}
 

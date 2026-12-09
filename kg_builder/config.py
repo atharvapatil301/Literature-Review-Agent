@@ -5,7 +5,6 @@ WORK = ROOT / "work"
 PAPERS_DIR = WORK / "papers"
 EXTRACT_DIR = WORK / "extract"
 TMP_DIR = WORK / "tmp"
-GRAPH_DIR = WORK / "graph"
 OUT_DIR = ROOT / "out"
 
 REPO = "AlgorithmicResearchGroup/s2orc_full"
@@ -17,6 +16,7 @@ MAX_CHARS = 16_000
 MAX_WORDS = 300
 BODY_LANG_CHARS = 3000
 MAX_QUOTE = 300
+MAX_AUTHOR_CHARS = 100  # longer S2ORC "names" are affiliations or parse junk; Neo4j keys stop at 8,164 bytes
 
 SECTION_RULES = [
     ("introduction", r"introduction|motivation"),
@@ -34,7 +34,6 @@ ENTITY_LABELS = {
     "Metric": "evaluation measure",
     "Model": "specific named trained model or architecture, e.g. BERT, ResNet-50",
 }
-ENTITY_TYPES = list(ENTITY_LABELS)
 RELATIONS = {
     "used for": "USED_FOR",
     "evaluated on": "EVALUATED_ON",

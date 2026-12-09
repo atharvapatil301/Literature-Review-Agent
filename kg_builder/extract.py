@@ -4,6 +4,7 @@ import re
 import time
 from collections import defaultdict
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -230,11 +231,15 @@ def extract_all(papers: list[dict], model, nli, batch_size: int, nli_batch_size:
 
 
 def load_table(n: int, columns: list[str]) -> pa.Table:
-    """The first n papers in sorted shard order: the one definition of "which papers" for every stage."""
+    """The first n distinct papers in sorted shard order: the one definition of "which papers" for every stage."""
     paths = sorted(config.PAPERS_DIR.glob("*.parquet"))
     if not paths:
         raise SystemExit(f"no papers in {config.PAPERS_DIR}: run select_papers.py first")
-    return pa.concat_tables([pq.read_table(p, columns=columns) for p in paths]).slice(0, n)
+    t = pa.concat_tables([pq.read_table(p, columns=columns) for p in paths])
+    _, first = np.unique(t.column("corpus_id").to_numpy(), return_index=True)  # S2ORC repeats some corpus_ids across shards
+    keep = np.zeros(t.num_rows, dtype=bool)
+    keep[np.sort(first)[:n]] = True
+    return t.filter(keep)  # filter works chunk by chunk; take() concatenates past Arrow's 2 GiB string limit
 
 
 def load_papers(n: int) -> list[dict]:

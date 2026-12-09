@@ -2,6 +2,7 @@ import argparse
 import errno
 import os
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from hypothesis import given, strategies as st
@@ -295,6 +296,25 @@ def test_malformed_paper_is_counted_and_the_run_continues(papers, out, capsys):
     ids = set(pq.read_table(out / "part-0000.chunks.parquet").column("paper_id").to_pylist())
     assert ids == {papers[1]["corpus_id"]}
     assert "corpus_id 1: TypeError" in capsys.readouterr().out
+
+
+def test_failed_chunk_is_counted_and_the_run_continues(papers, out, capsys):
+    class NoLabelOnShortestChunk(FakeGliner):
+        def inference(self, texts, **kw):
+            ents, rels = super().inference(texts, **kw)
+            return [[{"start": 0, "end": 1, "text": "x", "score": 0.9}], *ents[1:]], rels
+
+    stats = ex.extract_all(papers, NoLabelOnShortestChunk(), FutureWorkNLI(), batch_size=4)
+    assert stats == {"processed": 2, "skipped": 0, "failed": 2}
+    assert pq.read_table(out / "part-0000.mentions.parquet").num_rows > 0
+    assert "KeyError: 'label'" in capsys.readouterr().out
+
+
+def test_load_table_keeps_the_first_copy_of_a_duplicated_paper(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PAPERS_DIR", tmp_path)
+    pq.write_table(pa.table({"corpus_id": [1, 2], "text": ["a", "b"]}), tmp_path / "000000000000.parquet")
+    pq.write_table(pa.table({"corpus_id": [2, 3, 4], "text": ["b2", "c", "d"]}), tmp_path / "000000000001.parquet")
+    assert ex.load_table(3, ["corpus_id", "text"]).to_pydict() == {"corpus_id": [1, 2, 3], "text": ["a", "b", "c"]}
 
 
 def test_nli_batch_size_reaches_the_model(papers, out):

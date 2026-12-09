@@ -155,7 +155,7 @@ def run(shards: list[str], max_papers: int, workers: int) -> dict:
         with ThreadPoolExecutor(workers) as ex:
             for n in ex.map(_safe, todo[i : i + workers]):
                 stats["failed" if n is None else "processed"] += 1
-        total = paper_count()
+                total += n or 0
     stats["papers"] = total
     return stats
 

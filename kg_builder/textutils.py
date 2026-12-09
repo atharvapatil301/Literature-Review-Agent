@@ -1,8 +1,6 @@
 import bisect
-import re
-
-import config
 import itertools
+import re
 
 _CTRL = {i: " " for i in [*range(32), *range(127, 160), 0x2028, 0x2029]}
 _BOUNDARY = re.compile(r"[.!?](?:\s+(?=[A-Z0-9(\[])|(?<=[a-z0-9)\]][.!?])(?=[A-Z][a-z])|(?<=\w\s[.!?])(?=[A-Z][a-z]))")
@@ -35,8 +33,7 @@ def _pieces(text: str, start: int, end: int, max_words: int) -> list[tuple[int, 
     return out
 
 
-def chunk_section(text: str, start: int, end: int, max_words: int | None = None) -> list[tuple[int, int]]:
-    max_words = config.MAX_WORDS if max_words is None else max_words
+def chunk_section(text: str, start: int, end: int, max_words: int) -> list[tuple[int, int]]:
     if not text[start:end].strip():
         return []
     chunks, cur_start, cur_end, cur_words = [], None, None, 0

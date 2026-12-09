@@ -45,7 +45,7 @@ def test_bert_squad_f1_entities_and_trained_on(gliner):
 
 def test_future_work_sentence_is_classified_future_work(nli):
     s = "In future work, we plan to extend this to video."
-    assert claims.classify_claims(nli, [(s, list(config.HYPOTHESES))])[0][0] == "future_work"
+    assert claims.classify_claims(nli, [(s, list(config.HYPOTHESES))], batch_size=64)[0][0] == "future_work"
 
 
 def test_merge_names_with_real_community_detection(fake_embed):

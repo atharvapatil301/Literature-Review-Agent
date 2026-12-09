@@ -173,11 +173,12 @@ def test_blocked_product_equals_unblocked():
 
 @pytest.mark.parametrize("raw, expected", [
     ("C++", "c++"), ("C#", "c#"), ("  BERT. ", "bert"), ("(ResNet-50)", "resnet-50"),
+    ("ResNet-50)", "resnet-50"), ("(BERT", "bert"),
     ("\uff22\uff25\uff32\uff34", "bert"),
     ("graph   neural\tnetworks", "graph neural networks"), ('"F1" ;', "f1"),
     ("Latent Dirichlet Allocation (LDA)", "latent dirichlet allocation"), ("support vector machines (SVMs)",
     "support vector machines"), ("BERT (base)", "bert (base)"), ("ResNet (50 layers)", "resnet (50 layers)"),
-    ("Method (A)", "method (a)"), ("(LDA)", "lda"),
+    ("Method (A)", "method (a)"), ("(LDA)", "lda"), ("Zoe\x01Muller", "zoe muller"),
 ])
 def test_normalize(raw, expected):
     assert bg.normalize(raw) == expected
@@ -363,10 +364,6 @@ def test_about_links_mentions_inside_the_claim():
         [("s2:1#k0", "e:at-end"), ("s2:1#k0", "e:at-start"), ("s2:1#k0", "e:mid")]
 
 
-FRAMES = {"papers", "external_works", "cites", "coupled", "chunks", "entities", "mentions", "relations",
-          "claims", "themes", "in_theme", "parent_of", "co_mentioned", "about"}
-
-
 def test_build_frames_end_to_end(papers, extract_frames, fake_embed, fake_communities):
     f = bg.build_frames(pd.DataFrame(papers), extract_frames, fake_embed, fake_communities)
     assert {k: len(v) for k, v in f.items()} == {
@@ -418,7 +415,7 @@ def on_disk(tmp_path, monkeypatch, papers, extract_frames):
     import extract
     import select_papers
 
-    for name in ("PAPERS_DIR", "EXTRACT_DIR", "GRAPH_DIR", "OUT_DIR"):
+    for name in ("PAPERS_DIR", "EXTRACT_DIR", "OUT_DIR"):
         monkeypatch.setattr(config, name, tmp_path / name.lower())
     config.PAPERS_DIR.mkdir()
     pq.write_table(pa.Table.from_pylist(papers, schema=select_papers.OUT_SCHEMA),
@@ -432,11 +429,8 @@ def on_disk(tmp_path, monkeypatch, papers, extract_frames):
     return write
 
 
-def test_run_writes_every_graph_frame(on_disk, fake_embed, fake_communities):
+def test_run_writes_the_23_import_files(on_disk, fake_embed, fake_communities):
     assert bg.run(100, fake_embed, fake_communities) == {"papers": 4, "parts": 1, "papers_without_chunks": 0}
-    assert sorted(p.stem for p in config.GRAPH_DIR.glob("*.parquet")) == sorted(FRAMES)
-    assert pq.read_table(config.GRAPH_DIR / "entities.parquet").num_rows == 10
-    assert list(config.GRAPH_DIR.glob("*.tmp")) == []
     assert len(list(config.OUT_DIR.glob("*.csv.gz"))) == 23 and list(config.OUT_DIR.glob("*.tmp")) == []
 
 
@@ -445,6 +439,19 @@ def test_inputs_are_only_the_first_n_papers(on_disk):
     assert list(papers["corpus_id"]) == [1, 2]
     assert {name: set(df["paper_id"]) for name, df in frames.items()} == \
         {"chunks": {1, 2}, "mentions": {1, 2}, "relations": {1, 2}, "claims": {1}}
+
+
+def test_a_paper_extracted_in_two_parts_is_read_from_the_first_only(on_disk, extract_frames, monkeypatch):
+    import extract
+
+    monkeypatch.setattr(config, "PART_SIZE", 2)
+    parts = [{k: v[v["paper_id"].isin([1, 2])] for k, v in extract_frames.items()},
+             {k: v[v["paper_id"].isin([3, 4, 1])] for k, v in extract_frames.items()}]  # paper 1 again
+    for k, frames in enumerate(parts):
+        extract.write_part(k, {name: df.to_dict("records") for name, df in frames.items()}, n_papers=2)
+    _, frames = bg.load_inputs(100)
+    assert {k: len(v) for k, v in frames.items()} == {k: len(v) for k, v in extract_frames.items()}
+    assert not frames["chunks"].duplicated(["paper_id", "chunk_idx"]).any()
 
 
 def test_run_counts_papers_without_chunks(on_disk, extract_frames, fake_embed, fake_communities):
@@ -457,7 +464,7 @@ def test_run_refuses_to_build_with_a_missing_part(on_disk, fake_embed, fake_comm
     with pytest.raises(SystemExit) as exc:
         bg.run(100, fake_embed, fake_communities)
     assert "part-0000" in str(exc.value.code)
-    assert not config.GRAPH_DIR.exists()
+    assert not config.OUT_DIR.exists()
 
 
 def test_run_refuses_a_part_holding_fewer_papers_than_needed(on_disk, fake_embed, fake_communities):

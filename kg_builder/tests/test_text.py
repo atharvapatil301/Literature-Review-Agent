@@ -5,7 +5,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-import config
 from textutils import chunk_section, clean, sentence_at, split_sentences
 
 
@@ -115,7 +114,7 @@ def test_chunk_section(text, start, end, max_words, expected_words):
 
 @pytest.mark.parametrize("text", ["", "   "])
 def test_chunk_section_empty_or_blank_gives_no_chunks(text):
-    assert chunk_section(text, 0, len(text)) == []
+    assert chunk_section(text, 0, len(text), max_words=300) == []
 
 
 @given(st.text(alphabet="aZ1 .!?(", max_size=2000))
@@ -136,9 +135,3 @@ def test_sentence_at_edges():
     assert sentence_at(spans, 10) == (0, 11)
     assert sentence_at(spans, 11) == (11, 22)
     assert sentence_at(spans, 21) == (11, 22)
-
-
-def test_chunk_size_default_comes_from_config(monkeypatch):
-    monkeypatch.setattr(config, "MAX_WORDS", 3)
-    text = "  a b c d e f g."
-    assert [len(text[s:e].split()) for s, e in chunk_section(text, 0, len(text))] == [3, 3, 1]
