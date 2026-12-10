@@ -15,7 +15,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "rank-bm25>=0.2"]
+reader = ["cohere>=5", "rank-bm25>=0.2", "requests>=2.31"]
 anthropic = ["langchain-anthropic"]
 openai = ["langchain-openai"]
 google = ["langchain-google-genai"]

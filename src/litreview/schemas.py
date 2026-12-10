@@ -4,7 +4,8 @@ Everything that crosses an agent boundary is defined here, so the Reader,
 Writer and Citation checker all import the same definitions.
 
 Three groups of models:
-  1. Inputs the Writer reads (from the Planner and Reader).
+  1. Inputs the Writer reads (from the Planner and Reader), and the
+     candidate papers the Reader reads (from the Search / Graph agent).
   2. What the LLM is asked to produce (LLMDraft) - no IDs, no evidence map.
   3. What the Writer hands on (Draft) and what the checker sends back.
 """
@@ -25,6 +26,59 @@ class SubQuestion(BaseModel):
     """Produced by the Planner."""
     sq_id: str
     text: str
+
+
+class PaperSection(BaseModel):
+    """One section of a paper's full text (an S2ORC / KG :Section)."""
+    heading: str
+    text: str
+    start: int  # character offsets of `text` in the paper's body text
+    end: int
+
+
+class CandidatePaper(BaseModel):
+    """Produced by the Search / Graph agent; read by the Reader.
+
+    PROPOSAL (Reader): agree the final fields with the Search and Graph agent
+    owners. One record per (paper, sub-question) it was retrieved for, so the
+    same corpus_id can appear several times; the Reader deduplicates.
+    """
+    corpus_id: str
+    title: str
+    abstract: Optional[str] = None
+    sq_id: str                                   # the sub-question it was retrieved for
+    score: float = 0.0                           # retriever's score (higher is better)
+    source: Literal["search_corpus", "kg_expand"] = "search_corpus"
+    edge_path: list[str] = Field(default_factory=list)  # kg_expand only, e.g. ["s2:1", "CITES", "s2:2"]
+    sections: list[PaperSection] = Field(default_factory=list)  # full text; empty = abstract only
+
+
+class Passage(BaseModel):
+    """What the get_evidence tool returns: one passage of one paper, scored
+    against the query it was asked. The Reader turns kept passages into
+    EvidenceSpans by adding the sub-question ID."""
+    corpus_id: str
+    title: str
+    section: Optional[str] = None
+    text: str
+    offsets: tuple[int, int]  # into the paper's body text (sections joined by "\n\n")
+    score: float = 0.0        # reranker relevance, or fused rank score without a reranker
+
+    @property
+    def key(self) -> tuple[str, int, int]:
+        return (self.corpus_id, self.offsets[0], self.offsets[1])
+
+
+class RankedPaper(BaseModel):
+    """Produced by the Reader: deduplicated candidates re-ranked against the main query."""
+    corpus_id: str
+    title: str
+    rank: int                  # 1 = most relevant
+    score: float               # fused (RRF) score of the two signals below
+    sq_ids: list[str]          # every sub-question the paper was retrieved for
+    passage_score: float = 0.0   # best passage's relevance to the main query
+    abstract_score: float = 0.0  # title + abstract relevance to the main query
+    n_spans: int = 0             # evidence spans kept from this paper
 
 
 class EvidenceSpan(BaseModel):

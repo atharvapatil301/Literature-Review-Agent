@@ -17,7 +17,7 @@ This document explains how the repository is organised, what everyone must know 
    - 6.1 [Writer agent](#61-writer-agent): done
    - 6.2 [Citation checker](#62-citation-checker): done (code and tests); judge validation on the hand-labelled set pending
    - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, full 200k-paper graph built and imported, Graph agent not started
-   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): unassigned
+   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): Reader built (branch `reader-agent`); Planner and Search unassigned
    - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
 7. [Open decisions](#7-open-decisions)
 8. [Change log](#8-change-log)
@@ -105,7 +105,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 │   ├── kg/                   Graph agent (to be added); reads the graph kg_builder builds
 │   ├── planner/              to be added
 │   ├── search/               to be added
-│   ├── reader/               to be added
+│   ├── reader/               Reader agent (see src/litreview/reader/README.md)
 │   └── pipeline/             full graph + benchmark runner (to be added)
 ├── tests/
 │   ├── writer/               one test folder per component
@@ -143,6 +143,9 @@ Every object that passes between agents is a Pydantic model defined here.
 | Model | Produced by | Used by | Purpose |
 |---|---|---|---|
 | `SubQuestion` | Planner | Search, Reader, Writer | `sq_id`, `text` |
+| `CandidatePaper`, `PaperSection` | Search / Graph agent | Reader | one paper per (paper, sub-question), with full text; **proposal** from the Reader, to be agreed with the Search and Graph agent owners |
+| `Passage` | Reader's `get_evidence` tool | Reader, (checker) | one scored passage: `corpus_id`, `title`, `section`, `text`, `offsets`, `score` |
+| `RankedPaper` | Reader | metrics | deduplicated candidates re-ranked against the main query |
 | `EvidenceSpan` | Reader | Writer | one passage: `corpus_id`, `title`, `section`, `text`, `offsets`, `sq_id` |
 | `Draft` | Writer | Citation checker, renderer | the cited answer, claim by claim (see 6.1) |
 | `Claim`, `Section`, `EvidenceRef` | Writer | Citation checker | parts of a `Draft` |
@@ -151,7 +154,7 @@ Every object that passes between agents is a Pydantic model defined here.
 | `CheckReport`, `CheckResult`, `CitationCheck` | Citation checker | Writer, metrics | verdicts per claim and per citation |
 | `PackedSpan`, `PackedEvidence`, `LLMDraft`, `LLMRevision`, ... | Writer (internal) | Writer | internal to the Writer; others can ignore them |
 
-Models still missing, to be added by their owners via pull request: a **candidate paper** model for the Search and Graph agents (`candidates` and `ranked_candidates` are untyped lists for now).
+The **candidate paper** model (`CandidatePaper`) was proposed by the Reader; the Search and Graph agent owners should confirm or amend it, in particular whether full text travels in the candidate (`sections`) or is fetched by the Reader.
 
 ### 5.2 `state.py`: pipeline state
 
@@ -163,7 +166,8 @@ Models still missing, to be added by their owners via pull request: a **candidat
 | `budget_used` | every agent | each agent returns **only its own** usage, e.g. `{"tokens": 812, "tool_calls": 3}`; a reducer sums them |
 | `sub_questions` | Planner | |
 | `candidates` | Search agent | cached per query (see 5.4) |
-| `ranked_candidates` | Graph agent | KG condition only |
+| `ranked_candidates` | Graph agent | KG condition only; the Reader reads this, falling back to `candidates` |
+| `read_papers` | Reader | list of `RankedPaper`: candidates deduplicated and re-ranked against the main query |
 | `evidence` | Reader | list of `EvidenceSpan` |
 | `draft` | Writer | latest draft |
 | `draft_history` | Writer | every draft, appended; `draft_history[0]` is the round-0 draft used for the citation-faithfulness metric |
@@ -500,7 +504,7 @@ The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_c
 |---|---|---|
 | **Planner** | `sub_questions`: list of `SubQuestion` with IDs `SQ1`, `SQ2`, ... | no tools. The Writer falls back to the whole query (`SQ0`) if this is empty |
 | **Search agent** | `candidates` | tools: `search_corpus`, `get_paper`, `s2_fetch`, `arxiv_fetch`. Results cached per query via `cache_results` (harness) |
-| **Reader** | `evidence`: list of `EvidenceSpan` | tool: `get_evidence`. **Must set `sq_id`** on every span (the sub-question it was retrieved for) and include the paper `title`, because the Writer has no tools to look anything up |
+| **Reader** | `evidence`: list of `EvidenceSpan` | tool: `get_evidence`. **Must set `sq_id`** on every span (the sub-question it was retrieved for) and include the paper `title`, because the Writer has no tools to look anything up. **Built** on branch `reader-agent`: dedup, hybrid retrieval (Cloudflare embeddings + BM25, RRF, Cohere rerank), an LLM sufficiency loop, and paper re-ranking; eval in `scripts/eval_reader.py`. See `src/litreview/reader/README.md` |
 
 Also from the proposal: the candidate list that reaches the Reader is what LitSearch scores, so it must be logged.
 
