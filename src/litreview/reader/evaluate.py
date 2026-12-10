@@ -17,7 +17,8 @@ labels, per query:
   paper_p@3        of the 3 top-ranked papers, the share with a relevant span
   paper_mrr        1 / rank of the first paper with a relevant span
 
-plus what the run cost: tokens, tool calls, LLM calls, seconds.
+plus what the run cost: tokens, tool calls, LLM calls, retries (sub-questions
+the agent searched again), seconds.
 
 Judge verdicts are cached per (query, span), so comparing strategies that
 return the same span judges it once.
@@ -166,7 +167,16 @@ class QueryScore:
     tokens: int
     tool_calls: int
     llm_calls: int
+    retries: int
     seconds: float
+
+
+def count_retries(trace: Sequence[dict]) -> int:
+    """Sub-questions the agent searched again: one per sub-question per
+    stronger-search round. Each is one extra get_evidence call (and one extra
+    Cohere call under hybrid+rerank). 0 for readers without the agent loop."""
+    return sum(len(t.get("per_sq", [])) for t in trace
+               if t.get("step") == "retrieve" and t.get("stronger"))
 
 
 def reciprocal_rank(flags: Sequence[bool]) -> float:
@@ -190,7 +200,8 @@ def score_query(query_id: str, evidence: Sequence[EvidenceSpan], labels: Sequenc
         paper_p3=sum(top3) / len(top3) if top3 else None,
         paper_mrr=reciprocal_rank(paper_flags),
         tokens=int(cost.get("tokens", 0)), tool_calls=int(cost.get("tool_calls", 0)),
-        llm_calls=int(cost.get("llm_calls", 0)), seconds=float(cost.get("seconds", 0.0)))
+        llm_calls=int(cost.get("llm_calls", 0)), retries=count_retries(cost.get("trace", [])),
+        seconds=float(cost.get("seconds", 0.0)))
 
 
 def _avg(xs):
@@ -200,19 +211,33 @@ def _avg(xs):
 
 def summarize(scores: Sequence[QueryScore]) -> dict:
     keys = ["n_spans", "precision", "precision_soft", "mrr", "paper_p3", "paper_mrr",
-            "tokens", "tool_calls", "llm_calls", "seconds"]
+            "tokens", "tool_calls", "llm_calls", "retries", "seconds"]
     return {"n": len(scores), **{k: _avg([getattr(s, k) for s in scores]) for k in keys}}
 
 
 def evaluate_reader(run: Callable[[dict], dict], items: Sequence[dict], judge: RelevanceJudge,
-                    pause: float = 0.0, verbose: bool = False) -> tuple[dict, list[dict]]:
+                    pause: float = 0.0, verbose: bool = False,
+                    on_query: Optional[Callable[[dict, list[dict]], None]] = None) -> tuple[dict, list[dict]]:
     """run(item) -> final ReaderState (evidence, ranked_papers, tokens, tool_calls,
-    llm_calls, seconds). Returns (averages, per-query details with span labels)."""
+    llm_calls, seconds). Returns (averages, per-query details with span labels).
+
+    on_query(summary_so_far, details_so_far) is called after every query, so a
+    caller can save partial results. If a query raises (e.g. a provider quota
+    error), the run stops there: the summary covers the finished queries and
+    carries complete=False and the error, instead of losing everything.
+    """
     scores, details = [], []
     for item in items:
-        out = run(item)
-        evidence = out.get("evidence", [])
-        labels = judge.label(item["query"], evidence)
+        try:
+            out = run(item)
+            evidence = out.get("evidence", [])
+            labels = judge.label(item["query"], evidence)
+        except Exception as e:  # noqa: BLE001 - report any provider error, keep what is done
+            summary = {**summarize(scores), "complete": False,
+                       "error": f"{item['query_id']}: {type(e).__name__}: {str(e)[:300]}"}
+            if verbose:
+                print(f"  [{item['query_id']}] STOPPED: {summary['error']}")
+            return summary, details
         s = score_query(item["query_id"], evidence, [l["label"] for l in labels],
                         out.get("ranked_papers", []), out)
         scores.append(s)
@@ -225,18 +250,20 @@ def evaluate_reader(run: Callable[[dict], dict], items: Sequence[dict], judge: R
         if verbose:
             p = "-" if s.precision is None else f"{s.precision:.2f}"
             print(f"  [{item['query_id']}] spans={s.n_spans:>2} P={p} MRR={s.mrr:.2f}  {item['query'][:60]}")
+        if on_query:
+            on_query({**summarize(scores), "complete": False}, details)
         if pause:
             time.sleep(pause)
-    return summarize(scores), details
+    return {**summarize(scores), "complete": True}, details
 
 
 def print_table(rows: Sequence[dict]) -> None:
-    head = f"  {'reader':16} {'spans':>6} {'P':>6} {'P_soft':>7} {'MRR':>6} {'pP@3':>6} {'pMRR':>6} " \
-           f"{'tok/q':>7} {'tools/q':>8} {'s/q':>6}"
+    head = f"  {'reader':20} {'spans':>6} {'P':>6} {'P_soft':>7} {'MRR':>6} {'pP@3':>6} {'pMRR':>6} " \
+           f"{'tok/q':>7} {'tools/q':>8} {'retry/q':>8} {'s/q':>6}"
     print(head)
     print("  " + "-" * (len(head) - 2))
     f = lambda x, w, d=2: f"{'-':>{w}}" if x is None else f"{x:>{w}.{d}f}"  # noqa: E731
     for r in rows:
-        print(f"  {r['name']:16} {f(r['n_spans'], 6, 1)} {f(r['precision'], 6)} {f(r['precision_soft'], 7)} "
+        print(f"  {r['name']:20} {f(r['n_spans'], 6, 1)} {f(r['precision'], 6)} {f(r['precision_soft'], 7)} "
               f"{f(r['mrr'], 6)} {f(r['paper_p3'], 6)} {f(r['paper_mrr'], 6)} {f(r['tokens'], 7, 0)} "
-              f"{f(r['tool_calls'], 8, 1)} {f(r['seconds'], 6, 1)}")
+              f"{f(r['tool_calls'], 8, 1)} {f(r.get('retries'), 8, 1)} {f(r['seconds'], 6, 1)}")

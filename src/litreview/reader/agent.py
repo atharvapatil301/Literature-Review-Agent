@@ -7,7 +7,7 @@
 dedup     The Graph agent returns papers per sub-question, so one paper can
           arrive several times. Keep one copy and every sq_id it came with.
 retrieve  For each pending sub-question, get_evidence over the papers retrieved
-          for it. After a failed check, the stronger search adds the judge's
+          for it; keep the best k passages, at most MAX_PER_PAPER (2) per paper. After a failed check, the stronger search adds the judge's
           rewrites as extra queries and doubles the rerank pool.
 judge     One LLM call (the sufficiency check): drops off-topic passages and
           marks each sub-question sufficient or not, with rewrites if not.
@@ -35,6 +35,7 @@ from .retrieval import DEFAULT_STRATEGY, K, POOL, Retriever, default_retriever, 
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 2          # retrieve rounds per sub-question: the first, plus one stronger search
+MAX_PER_PAPER = 2       # passages one paper may take of a sub-question's k slots
 RANK_POOL = 40          # passages scored against the main query when ranking papers
 FALLBACK_SQ = "SQ0"     # the whole query, when the Planner gave no sub-questions
 
@@ -45,13 +46,29 @@ def _usage_from(raw_message) -> Usage:
                  output_tokens=int(meta.get("output_tokens", 0) or 0))
 
 
+def cap_per_paper(passages: list[Passage], k: int, cap: int) -> list[Passage]:
+    """Best-first, at most `cap` passages from any one paper, at most k in all.
+
+    Without this, one long on-topic paper can fill every slot of a sub-question
+    and a better paper gets no evidence at all."""
+    out, per = [], {}
+    for p in passages:
+        if per.get(p.corpus_id, 0) < cap:
+            out.append(p)
+            per[p.corpus_id] = per.get(p.corpus_id, 0) + 1
+            if len(out) == k:
+                break
+    return out
+
+
 def _sub_questions(state: ReaderState) -> list[SubQuestion]:
     return state.get("sub_questions") or [SubQuestion(sq_id=FALLBACK_SQ, text=state["query"])]
 
 
 def build_reader_graph(llm: Any = None, retriever: Optional[Retriever] = None, *,
                        strategy: str = DEFAULT_STRATEGY, k: int = K, pool: int = POOL,
-                       max_rounds: int = MAX_ROUNDS, max_attempts: int = 2):
+                       max_rounds: int = MAX_ROUNDS, max_attempts: int = 2,
+                       max_per_paper: int = MAX_PER_PAPER):
     """llm: a LangChain chat model for the sufficiency check (see litreview.llm),
     or None to skip it. retriever: backends for get_evidence (default: Cloudflare
     embeddings + Cohere rerank, from .env)."""
@@ -90,16 +107,19 @@ def build_reader_graph(llm: Any = None, retriever: Optional[Retriever] = None, *
                 steps.append({"sq_id": sq_id, "papers": 0, "found": 0})
                 continue
             extra = (state.get("rewrites") or {}).get(sq_id, []) if stronger else []
-            found = get_evidence(text_of[sq_id], pool_papers, k=k, strategy=strategy,
-                                 pool=pool * 2 if stronger else pool, extra_queries=extra,
-                                 retriever=_retriever())
+            cur_pool = pool * 2 if stronger else pool
+            # Ask for the whole reranked pool, so the per-paper cap has
+            # passages from other papers to fill the slots with.
+            found = get_evidence(text_of[sq_id], pool_papers, k=max(cur_pool, k), strategy=strategy,
+                                 pool=cur_pool, extra_queries=extra, retriever=_retriever())
             calls += 1
             # Keep what survived the last check, add the new finds, best first.
             merged = {p.key: p for p in passages.get(sq_id, [])}
             for p in found:
                 if p.key not in merged or p.score > merged[p.key].score:
                     merged[p.key] = p
-            passages[sq_id] = sorted(merged.values(), key=lambda p: -p.score)[:k]
+            passages[sq_id] = cap_per_paper(sorted(merged.values(), key=lambda p: -p.score),
+                                            k, max_per_paper)
             steps.append({"sq_id": sq_id, "papers": len(pool_papers), "found": len(found),
                           "rewrites": extra})
         return {"passages": passages, "attempts": state.get("attempts", 0) + 1, "tool_calls": calls,

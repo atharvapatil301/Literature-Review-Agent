@@ -231,12 +231,14 @@ class Retriever:
 
     def rank(self, query: str, docs: Sequence[str], *, k: int = K, pool: int = POOL,
              strategy: str = DEFAULT_STRATEGY, extra_queries: Sequence[str] = (),
-             lexical_docs: Optional[Sequence[str]] = None) -> list[tuple[int, float]]:
+             lexical_docs: Optional[Sequence[str]] = None,
+             groups: Optional[Sequence[str]] = None) -> list[tuple[int, float]]:
         """Rank docs for a query. Returns (doc index, score), best first, at most k.
 
         extra_queries are rewrites: each gets its own dense/lexical lists in the
         fusion, but the reranker always reads the original query.
         lexical_docs lets BM25 see a different text per doc (default: docs).
+        groups (e.g. each doc's paper id) makes the pool fair: see fair_pool.
         """
         if strategy not in STRATEGIES:
             raise ValueError(f"unknown strategy {strategy!r}; use one of {STRATEGIES}")
@@ -251,12 +253,42 @@ class Retriever:
             self.calls["embed"] += 1
             rankings += [dense_ranking(q, docs, self.embedder) for q in queries]
         fused = rrf(rankings)
+        size = max(pool, k)
+        if groups is not None:
+            chosen = set(fair_pool([int(i) for i, _ in fused], groups, size))
+            fused = [(i, s) for i, s in fused if i in chosen]
         if strategy != "hybrid+rerank":
             return [(int(i), s) for i, s in fused[:k]]
-        pooled = [int(i) for i, _ in fused[:max(pool, k)]]
+        pooled = [int(i) for i, _ in fused[:size]]
         self.calls["rerank"] += 1
         reranked = self.reranker.rerank(query, [docs[i] for i in pooled], top_n=k)
         return [(pooled[j], score) for j, score in reranked]
+
+
+def fair_pool(ranked: Sequence[int], groups: Sequence[str], size: int) -> list[int]:
+    """Pick `size` items from a best-first ranking, giving each group an equal
+    share first and filling what is left with the best remaining items.
+
+    Without this, one long paper (Generative Agents has 120 passages) can take
+    every slot of the rerank pool, and the reranker never sees the other
+    papers at all. Returns indices in their original ranked order.
+    """
+    names = list(dict.fromkeys(groups[i] for i in ranked))
+    if not names:
+        return []
+    share = -(-size // len(names))   # ceil
+    taken, count = [], {}
+    for i in ranked:
+        if len(taken) == size:
+            break
+        if count.get(groups[i], 0) < share:
+            taken.append(i)
+            count[groups[i]] = count.get(groups[i], 0) + 1
+    if len(taken) < size:
+        chosen = set(taken)
+        taken += [i for i in ranked if i not in chosen][:size - len(taken)]
+    order = {i: n for n, i in enumerate(ranked)}
+    return sorted(taken, key=order.__getitem__)
 
 
 def passage_doc(p: Passage) -> str:
@@ -279,6 +311,8 @@ def get_evidence(query: str, papers: Sequence[CandidatePaper], *, k: int = K, po
                  retriever: Optional[Retriever] = None) -> list[Passage]:
     """The Reader's tool: the passages of `papers` most relevant to `query`, best first.
 
+    The rerank pool gives every paper a fair share (fair_pool), so one long
+    paper cannot crowd the others out before the reranker sees them.
     Each Passage carries corpus_id, title, section, text, offsets (into the
     paper's body text) and score (reranker relevance in [0, 1] for
     hybrid+rerank, otherwise the RRF score).
@@ -287,5 +321,6 @@ def get_evidence(query: str, papers: Sequence[CandidatePaper], *, k: int = K, po
     passages = [p for paper in papers for p in chunk_paper(paper)]
     ranked = retriever.rank(query, [passage_doc(p) for p in passages], k=k, pool=pool,
                             strategy=strategy, extra_queries=extra_queries,
-                            lexical_docs=[f"{p.section or ''} {p.text}" for p in passages])
+                            lexical_docs=[f"{p.section or ''} {p.text}" for p in passages],
+                            groups=[p.corpus_id for p in passages])
     return [passages[i].model_copy(update={"score": round(score, 6)}) for i, score in ranked]

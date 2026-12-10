@@ -78,3 +78,47 @@ def test_evalset_uses_every_paper_with_duplicates():
             assert body_text(c)
         used |= set(merged)
     assert used == set(papers)
+
+
+def test_evaluate_reader_keeps_finished_queries_on_error():
+    from litreview.reader.evaluate import evaluate_reader
+
+    items = [{"query_id": f"q{i}", "query": "retrieval hallucination"} for i in range(3)]
+
+    def run(item):
+        if item["query_id"] == "q1":
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+        return {"evidence": [span("A", "retrieval reduces hallucination")],
+                "ranked_papers": [paper("A", 1)], "tokens": 5}
+
+    saved = []
+    summary, details = evaluate_reader(run, items, RelevanceJudge(FakeJudgeLLM()),
+                                       on_query=lambda s, d: saved.append((s, list(d))))
+    assert summary["complete"] is False and summary["n"] == 1
+    assert "q1" in summary["error"] and "RESOURCE_EXHAUSTED" in summary["error"]
+    assert [d["query_id"] for d in details] == ["q0"]
+    assert len(saved) == 1 and saved[0][1][0]["query_id"] == "q0"
+
+
+def test_evaluate_reader_complete_flag():
+    from litreview.reader.evaluate import evaluate_reader
+
+    items = [{"query_id": "q0", "query": "x"}]
+    summary, _ = evaluate_reader(lambda item: {"evidence": [], "ranked_papers": []}, items,
+                                 RelevanceJudge(FakeJudgeLLM()))
+    assert summary["complete"] is True
+
+
+def test_count_retries_counts_sub_questions_searched_again():
+    from litreview.reader.evaluate import count_retries
+
+    trace = [{"step": "dedup"},
+             {"step": "retrieve", "stronger": False, "per_sq": [{}, {}, {}]},
+             {"step": "judge"},
+             {"step": "retrieve", "stronger": True, "per_sq": [{}, {}]},
+             {"step": "judge"},
+             {"step": "retrieve", "stronger": True, "per_sq": [{}]}]
+    assert count_retries(trace) == 3
+    assert count_retries([]) == 0
+    s = score_query("q", [], [], [], {"trace": trace})
+    assert s.retries == 3

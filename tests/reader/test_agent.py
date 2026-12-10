@@ -83,7 +83,7 @@ def test_off_topic_spans_never_reach_the_writer():
         return SufficiencyReport(verdicts=[
             SubQuestionVerdict(sq_id=s, sufficient=True, off_topic=block_ids) for s in ("SQ1", "SQ2")])
 
-    out = run(FakeReaderLLM([judge]), k=10)
+    out = run(FakeReaderLLM([judge]), k=10, max_per_paper=10)
     assert dropped["ids"]                                         # there was something to drop
     assert all(e.section != "Acknowledgements" for e in out["evidence"])
 
@@ -111,3 +111,25 @@ def test_pipeline_node_writes_shared_keys():
     assert set(update) == {"evidence", "read_papers", "budget_used"}
     assert update["budget_used"] == {"tokens": 0, "tool_calls": 4}
     assert len(update["read_papers"]) == 3
+
+
+def test_cap_per_paper_keeps_order_and_limit():
+    from litreview.reader.agent import cap_per_paper
+    from litreview.schemas import Passage
+
+    def p(cid, i):
+        return Passage(corpus_id=cid, title="t", text="x", offsets=(i, i + 1), score=1 - i / 10)
+
+    ranked = [p("A", 0), p("A", 1), p("A", 2), p("B", 3), p("A", 4), p("C", 5)]
+    out = cap_per_paper(ranked, k=4, cap=2)
+    assert [(x.corpus_id, x.offsets[0]) for x in out] == [("A", 0), ("A", 1), ("B", 3), ("C", 5)]
+
+
+def test_no_paper_fills_a_sub_question():
+    out = run(k=5)
+    for sq in ("SQ1", "SQ2"):
+        per = {}
+        for e in out["evidence"]:
+            if e.sq_id == sq:
+                per[e.corpus_id] = per.get(e.corpus_id, 0) + 1
+        assert per and max(per.values()) <= 2

@@ -11,11 +11,11 @@ dedup -> retrieve -> judge --(a sub-question is insufficient, rounds left)--> re
 | Step | What it does |
 |---|---|
 | `dedup` | The Graph agent returns one `CandidatePaper` per (paper, sub-question), so a paper found for two sub-questions arrives twice. Keeps one copy (highest score) and every `sq_id` it came with. |
-| `retrieve` | For each pending sub-question, calls `get_evidence(sub-question, papers retrieved for it)`. On a retry ("stronger search") it adds the judge's rewrites as extra queries and doubles the rerank pool. Keeps at most `k` passages per sub-question. |
+| `retrieve` | For each pending sub-question, calls `get_evidence(sub-question, papers retrieved for it)`. On a retry ("stronger search") it adds the judge's rewrites as extra queries and doubles the rerank pool. Keeps the best `k` passages per sub-question, at most 2 from any one paper (`MAX_PER_PAPER`), so one long paper cannot crowd out the others. |
 | `judge` | One LLM call, the sufficiency check: drops off-topic passages and marks each sub-question sufficient or not, with up to 3 rewrites if not. With `llm=None` this step is skipped. |
 | `rank` | Re-ranks the deduplicated papers against the **main query** by fusing (RRF) two rankings: (1) best passage score, (2) title + abstract score. Emits `EvidenceSpan`s in paper-rank order. |
 
-Defaults: `k=5` passages per sub-question, rerank pool 20, `MAX_ROUNDS=2` (one first search plus one stronger search).
+Defaults: `k=5` passages per sub-question with at most 2 per paper, rerank pool 20, and `MAX_ROUNDS=2` (one first search plus one stronger search). The Planner is expected to send at most 3 sub-questions.
 
 ## The `get_evidence` tool
 
@@ -33,7 +33,7 @@ dense (Cloudflare qwen3-embedding-0.6b) -+
 lexical (BM25)                          -+
 ```
 
-Each query (the sub-question plus any rewrites) contributes one dense and one BM25 list. RRF fuses the lists by rank only, so cosine and BM25 scores are never mixed. The `strategy` argument (`lexical`, `dense`, `hybrid`, `hybrid+rerank`) switches parts off for ablations.
+Each query (the sub-question plus any rewrites) contributes one dense and one BM25 list. RRF fuses the lists by rank only, so cosine and BM25 scores are never mixed. Before reranking, the pool is made **fair**: each paper first gets an equal share of the `pool` slots, then the best remaining passages fill the rest (`fair_pool`). Without this, a long paper filled the whole pool. For example, Generative Agents (120 passages) took all 20 slots for a memory sub-question, so MemGPT never reached the reranker. The `strategy` argument (`lexical`, `dense`, `hybrid`, `hybrid+rerank`) switches parts off for ablations.
 
 ## Contracts (in `schemas.py` / `state.py`)
 
@@ -57,7 +57,10 @@ reader_node = make_reader_node(build_reader_graph(get_chat_model()))
 ```
 python scripts/eval_reader.py            # live: all readers, models from .env
 python scripts/eval_reader.py fake       # offline smoke test (scores mean nothing)
+python scripts/eval_reader.py --readers agent --agent-strategy lexical,hybrid   # agent on other retrieval
 ```
+
+`--agent-strategy` runs the agent loop on any retrieval strategy. Each strategy gets its own row, e.g. `agent[lexical]`; plain `agent` means the agent on `hybrid+rerank`. `results.json` is saved after every query and merged by row name. A crash (e.g. a free-tier quota error) keeps the finished queries, and rerunning some rows replaces only those rows.
 
 **Data** (`tests/reader/fixtures/`):
 
@@ -74,6 +77,7 @@ python scripts/eval_reader.py fake       # offline smoke test (scores mean nothi
 | `pP@3` | of the top-3 ranked papers, share with at least one relevant span |
 | `pMRR` | 1 / rank of the first paper with a relevant span |
 | `tok/q`, `tools/q`, `s/q` | cost per query |
+| `retry/q` | sub-questions the agent searched again per query (each one is an extra `get_evidence` call, and an extra Cohere call under `hybrid+rerank`); 0 without the agent loop |
 
 The rows form a ladder: `lexical`, `dense`, `hybrid`, `hybrid+rerank`, then `agent` (hybrid+rerank plus the sufficiency loop). Each row adds one thing, so a change in a column has one cause. Judge labels and embeddings are cached in `data/reader_eval/` (git-ignored), and `results.json` there lists every span with its label and the judge's reason. Read some of these before trusting the averages.
 

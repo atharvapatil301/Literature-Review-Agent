@@ -502,7 +502,7 @@ The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_c
 
 | Agent | Must produce | Notes |
 |---|---|---|
-| **Planner** | `sub_questions`: list of `SubQuestion` with IDs `SQ1`, `SQ2`, ... | no tools. The Writer falls back to the whole query (`SQ0`) if this is empty |
+| **Planner** | `sub_questions`: list of `SubQuestion` with IDs `SQ1`, `SQ2`, ... | no tools. **Decompose each query into at most 3 sub-questions** (the prompt must say so): the Reader retrieves and checks evidence per sub-question, so each extra one costs rerank calls and judge tokens. The Writer falls back to the whole query (`SQ0`) if this is empty |
 | **Search agent** | `candidates` | tools: `search_corpus`, `get_paper`, `s2_fetch`, `arxiv_fetch`. Results cached per query via `cache_results` (harness) |
 | **Reader** | `evidence`: list of `EvidenceSpan` | tool: `get_evidence`. **Must set `sq_id`** on every span (the sub-question it was retrieved for) and include the paper `title`, because the Writer has no tools to look anything up. **Built** on branch `reader-agent`: dedup, hybrid retrieval (Cloudflare embeddings + BM25, RRF, Cohere rerank), an LLM sufficiency loop, and paper re-ranking; eval in `scripts/eval_reader.py`. See `src/litreview/reader/README.md` |
 

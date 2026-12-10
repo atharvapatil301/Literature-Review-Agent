@@ -72,3 +72,28 @@ def test_embeddings_are_cached():
     get_evidence("hallucination", papers(), strategy="dense", retriever=r)
     get_evidence("hallucination", papers(), strategy="dense", retriever=r)
     assert len(emb.calls) == 1
+
+
+def test_fair_pool_gives_each_group_a_share():
+    from litreview.reader.retrieval import fair_pool
+
+    ranked = list(range(10))
+    groups = ["A"] * 8 + ["B", "C"]          # A dominates the ranking
+    pool = fair_pool(ranked, groups, size=6)
+    assert {groups[i] for i in pool} == {"A", "B", "C"}
+    assert pool == sorted(pool)              # original order kept
+    assert len(pool) == 6                    # leftover slots filled from A
+
+
+def test_rerank_pool_contains_every_paper():
+
+    class Spy(FakeReranker):
+        def rerank(self, query, documents, top_n):
+            self.docs = documents
+            return super().rerank(query, documents, top_n)
+
+    spy = Spy()
+    r = Retriever(embedder=FakeEmbedder(), reranker=spy)
+    get_evidence("retrieval hallucination", papers(), k=3, pool=6, retriever=r)
+    titles = {d.split("\n")[0] for d in spy.docs}
+    assert len(titles) == 3                  # all three papers reach the reranker
