@@ -11,11 +11,11 @@ dedup -> retrieve -> judge --(a sub-question is insufficient, rounds left)--> re
 | Step | What it does |
 |---|---|
 | `dedup` | The Graph agent returns one `CandidatePaper` per (paper, sub-question), so a paper found for two sub-questions arrives twice. Keeps one copy (highest score) and every `sq_id` it came with. |
-| `retrieve` | For each pending sub-question, calls `get_evidence(sub-question, papers retrieved for it)`. On a retry ("stronger search") it adds the judge's rewrites as extra queries and doubles the rerank pool. Keeps the best `k` passages per sub-question, at most 2 from any one paper (`MAX_PER_PAPER`), so one long paper cannot crowd out the others. |
+| `retrieve` | For each pending sub-question, calls `get_evidence(sub-question, papers retrieved for it)`. On a retry ("stronger search") it adds the judge's rewrites as extra queries and doubles the rerank pool. Keeps the best `k` passages per sub-question, at most 3 from any one paper (`MAX_PER_PAPER`), so one long paper cannot crowd out the others. A cap of 2 was tried first, but with only 3–4 candidates per sub-question it forced weak or off-topic papers into the 5 slots. |
 | `judge` | One LLM call, the sufficiency check: drops off-topic passages and marks each sub-question sufficient or not, with up to 3 rewrites if not. With `llm=None` this step is skipped. |
 | `rank` | Re-ranks the deduplicated papers against the **main query** by fusing (RRF) two rankings: (1) best passage score, (2) title + abstract score. Emits `EvidenceSpan`s in paper-rank order. |
 
-Defaults: `k=5` passages per sub-question with at most 2 per paper, rerank pool 20, and `MAX_ROUNDS=2` (one first search plus one stronger search). The Planner is expected to send at most 3 sub-questions.
+Defaults: `k=5` passages per sub-question with at most 3 per paper, rerank pool 20, and `MAX_ROUNDS=2` (one first search plus one stronger search). The Planner is expected to send at most 3 sub-questions.
 
 ## The `get_evidence` tool
 

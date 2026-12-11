@@ -7,7 +7,7 @@
 dedup     The Graph agent returns papers per sub-question, so one paper can
           arrive several times. Keep one copy and every sq_id it came with.
 retrieve  For each pending sub-question, get_evidence over the papers retrieved
-          for it; keep the best k passages, at most MAX_PER_PAPER (2) per paper. After a failed check, the stronger search adds the judge's
+          for it; keep the best k passages, at most MAX_PER_PAPER (3) per paper. After a failed check, the stronger search adds the judge's
           rewrites as extra queries and doubles the rerank pool.
 judge     One LLM call (the sufficiency check): drops off-topic passages and
           marks each sub-question sufficient or not, with rewrites if not.
@@ -35,7 +35,10 @@ from .retrieval import DEFAULT_STRATEGY, K, POOL, Retriever, default_retriever, 
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 2          # retrieve rounds per sub-question: the first, plus one stronger search
-MAX_PER_PAPER = 2       # passages one paper may take of a sub-question's k slots
+# Passages one paper may take of a sub-question's k slots. 3 of 5: one long
+# paper cannot fill a sub-question, but two strong papers can, without forcing
+# in a third (with 2, most sub-questions had to take their off-topic candidate).
+MAX_PER_PAPER = 3
 RANK_POOL = 40          # passages scored against the main query when ranking papers
 FALLBACK_SQ = "SQ0"     # the whole query, when the Planner gave no sub-questions
 

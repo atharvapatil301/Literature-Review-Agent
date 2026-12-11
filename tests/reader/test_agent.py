@@ -126,10 +126,10 @@ def test_cap_per_paper_keeps_order_and_limit():
 
 
 def test_no_paper_fills_a_sub_question():
-    out = run(k=5)
+    out = run(k=5)                            # default cap: MAX_PER_PAPER = 3
     for sq in ("SQ1", "SQ2"):
         per = {}
         for e in out["evidence"]:
             if e.sq_id == sq:
                 per[e.corpus_id] = per.get(e.corpus_id, 0) + 1
-        assert per and max(per.values()) <= 2
+        assert per and max(per.values()) <= 3
