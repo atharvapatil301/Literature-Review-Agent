@@ -13,10 +13,12 @@
         state.py       shared LangGraph pipeline state (proposal)
         writer/        Writer agent
         checker/       Citation checker (see src/litreview/checker/README.md)
+        reader/        Reader agent (see src/litreview/reader/README.md)
         kg/            Graph agent (to be added); reads the graph kg_builder builds
     tests/
         writer/        one test folder per component
         checker/
+        reader/
     kg_builder/        offline S2ORC -> Neo4j graph builder; separate uv project
                        (Python 3.12, CUDA GPU), see kg_builder/README.md
 

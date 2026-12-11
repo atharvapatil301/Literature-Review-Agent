@@ -1,0 +1,89 @@
+[
+ {
+  "query_id": "reader_eval_01",
+  "query": "How do large language model agents interleave reasoning with actions and external tool use?",
+  "sub_questions": [
+   {"sq_id": "SQ1", "text": "How can prompting interleave reasoning traces with actions in an environment?"},
+   {"sq_id": "SQ2", "text": "How can language models learn when and how to call external tools or APIs?"}
+  ],
+  "candidates": [
+   {"corpus_id": "252762395", "sq_id": "SQ1", "score": 0.92, "source": "search_corpus"},
+   {"corpus_id": "258833055", "sq_id": "SQ1", "score": 0.81, "source": "search_corpus"},
+   {"corpus_id": "258887849", "sq_id": "SQ1", "score": 0.66, "source": "kg_expand", "edge_path": ["s2:252762395", "cited_by", "s2:258887849"]},
+   {"corpus_id": "259360665", "sq_id": "SQ1", "score": 0.31, "source": "search_corpus"},
+   {"corpus_id": "256697342", "sq_id": "SQ2", "score": 0.95, "source": "search_corpus"},
+   {"corpus_id": "252762395", "sq_id": "SQ2", "score": 0.74, "source": "search_corpus"},
+   {"corpus_id": "263909014", "sq_id": "SQ2", "score": 0.52, "source": "kg_expand", "edge_path": ["s2:256697342", "cited_by", "s2:263909014"]},
+   {"corpus_id": "267312595", "sq_id": "SQ2", "score": 0.28, "source": "search_corpus"}
+  ]
+ },
+ {
+  "query_id": "reader_eval_02",
+  "query": "How can language agents improve from trial-and-error feedback without updating model weights?",
+  "sub_questions": [
+   {"sq_id": "SQ1", "text": "How do agents use verbal self-reflection on failures to improve later attempts?"},
+   {"sq_id": "SQ2", "text": "How can agents accumulate reusable skills or code from environment feedback?"}
+  ],
+  "candidates": [
+   {"corpus_id": "258833055", "sq_id": "SQ1", "score": 0.97, "source": "search_corpus"},
+   {"corpus_id": "252762395", "sq_id": "SQ1", "score": 0.70, "source": "kg_expand", "edge_path": ["s2:258833055", "cites", "s2:252762395"]},
+   {"corpus_id": "258040990", "sq_id": "SQ1", "score": 0.55, "source": "search_corpus"},
+   {"corpus_id": "258887849", "sq_id": "SQ2", "score": 0.93, "source": "search_corpus"},
+   {"corpus_id": "258833055", "sq_id": "SQ2", "score": 0.64, "source": "search_corpus"},
+   {"corpus_id": "265301950", "sq_id": "SQ2", "score": 0.47, "source": "search_corpus"},
+   {"corpus_id": "268553748", "sq_id": "SQ2", "score": 0.22, "source": "search_corpus"}
+  ]
+ },
+ {
+  "query_id": "reader_eval_03",
+  "query": "How can LLM-based systems remember and use information beyond a fixed context window?",
+  "sub_questions": [
+   {"sq_id": "SQ1", "text": "What memory architectures let agents store, retrieve and reflect on past experiences?"},
+   {"sq_id": "SQ2", "text": "How well do language models use information placed in long input contexts?"}
+  ],
+  "candidates": [
+   {"corpus_id": "258040990", "sq_id": "SQ1", "score": 0.91, "source": "search_corpus"},
+   {"corpus_id": "263909014", "sq_id": "SQ1", "score": 0.89, "source": "search_corpus"},
+   {"corpus_id": "258887849", "sq_id": "SQ1", "score": 0.43, "source": "kg_expand", "edge_path": ["s2:258040990", "shares_concept", "s2:258887849"]},
+   {"corpus_id": "259360665", "sq_id": "SQ2", "score": 0.96, "source": "search_corpus"},
+   {"corpus_id": "263909014", "sq_id": "SQ2", "score": 0.71, "source": "search_corpus"},
+   {"corpus_id": "256697342", "sq_id": "SQ2", "score": 0.25, "source": "search_corpus"}
+  ]
+ },
+ {
+  "query_id": "reader_eval_04",
+  "query": "How can retrieval-augmented generation stay robust when retrieval is unnecessary or returns irrelevant documents?",
+  "sub_questions": [
+   {"sq_id": "SQ1", "text": "How can a system evaluate retrieved documents and correct for low-quality retrieval?"},
+   {"sq_id": "SQ2", "text": "How can the retrieval strategy adapt to the complexity of the question?"},
+   {"sq_id": "SQ3", "text": "Does the position of relevant documents in the input context affect answer accuracy?"}
+  ],
+  "candidates": [
+   {"corpus_id": "267312595", "sq_id": "SQ1", "score": 0.95, "source": "search_corpus"},
+   {"corpus_id": "268553748", "sq_id": "SQ1", "score": 0.62, "source": "search_corpus"},
+   {"corpus_id": "258833055", "sq_id": "SQ1", "score": 0.30, "source": "search_corpus"},
+   {"corpus_id": "268553748", "sq_id": "SQ2", "score": 0.94, "source": "search_corpus"},
+   {"corpus_id": "267312595", "sq_id": "SQ2", "score": 0.58, "source": "kg_expand", "edge_path": ["s2:268553748", "shares_concept", "s2:267312595"]},
+   {"corpus_id": "252762395", "sq_id": "SQ2", "score": 0.35, "source": "search_corpus"},
+   {"corpus_id": "259360665", "sq_id": "SQ3", "score": 0.90, "source": "search_corpus"},
+   {"corpus_id": "267312595", "sq_id": "SQ3", "score": 0.41, "source": "search_corpus"},
+   {"corpus_id": "258040990", "sq_id": "SQ3", "score": 0.20, "source": "search_corpus"}
+  ]
+ },
+ {
+  "query_id": "reader_eval_05",
+  "query": "How do multi-agent LLM frameworks assign roles and coordinate to solve complex tasks such as software development?",
+  "sub_questions": [
+   {"sq_id": "SQ1", "text": "How are specialized roles and standard operating procedures used to structure multi-agent collaboration?"},
+   {"sq_id": "SQ2", "text": "How do agents communicate and share information while collaborating?"}
+  ],
+  "candidates": [
+   {"corpus_id": "265301950", "sq_id": "SQ1", "score": 0.97, "source": "search_corpus"},
+   {"corpus_id": "258040990", "sq_id": "SQ1", "score": 0.49, "source": "search_corpus"},
+   {"corpus_id": "258887849", "sq_id": "SQ1", "score": 0.33, "source": "search_corpus"},
+   {"corpus_id": "265301950", "sq_id": "SQ2", "score": 0.90, "source": "search_corpus"},
+   {"corpus_id": "258040990", "sq_id": "SQ2", "score": 0.68, "source": "kg_expand", "edge_path": ["s2:265301950", "cites", "s2:258040990"]},
+   {"corpus_id": "263909014", "sq_id": "SQ2", "score": 0.29, "source": "search_corpus"}
+  ]
+ }
+]

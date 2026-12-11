@@ -4,7 +4,7 @@ PipelineState is a PROPOSAL for the team's shared run state (the bottom row of
 the architecture diagram). Only the keys the Writer touches matter to us; agree
 on the rest with the team.
 
-WriterState is private to the Writer subgraph. The parent pipeline never sees
+WriterState and ReaderState are private to their subgraphs. The parent pipeline never sees
 its internal keys (packed, llm_draft, ...) because the Writer is wrapped in a
 plain node function (see graph.make_writer_node).
 """
@@ -13,12 +13,15 @@ import operator
 from typing import Annotated, Literal, Optional, TypedDict
 
 from .schemas import (
+    CandidatePaper,
     CheckReport,
     Draft,
     EvidenceSpan,
     LLMDraft,
     LLMRevision,
     PackedEvidence,
+    Passage,
+    RankedPaper,
     SubQuestion,
     Usage,
 )
@@ -37,8 +40,9 @@ class PipelineState(TypedDict, total=False):
     query: str
     budget_used: Annotated[dict, add_budget]  # {"tokens": int, "tool_calls": int}
     sub_questions: list[SubQuestion]          # by Planner
-    candidates: list                          # by Search agent
-    ranked_candidates: list                   # by Graph agent (KG only)
+    candidates: list[CandidatePaper]          # by Search agent
+    ranked_candidates: list[CandidatePaper]   # by Graph agent (KG only); the Reader reads these
+    read_papers: list[RankedPaper]            # by Reader: deduplicated, re-ranked to the query
     evidence: list[EvidenceSpan]              # by Reader
     draft: Optional[Draft]                    # by Writer (latest)
     draft_history: Annotated[list[Draft], operator.add]  # by Writer (every revision)
@@ -65,3 +69,25 @@ class WriterState(TypedDict, total=False):
     llm_usage: Usage
     # --- output ---
     draft: Draft
+
+
+class ReaderState(TypedDict, total=False):
+    # --- inputs, copied in from PipelineState ---
+    query_id: str
+    query: str
+    sub_questions: list[SubQuestion]
+    candidates: list[CandidatePaper]
+    # --- internal ---
+    papers: dict[str, CandidatePaper]     # corpus_id -> paper, after deduplication
+    paper_sqs: dict[str, list[str]]       # corpus_id -> every sq_id it was retrieved for
+    passages: dict[str, list[Passage]]    # sq_id -> evidence kept so far, best first
+    pending: list[str]                    # sq_ids still to retrieve for
+    rewrites: dict[str, list[str]]        # sq_id -> extra queries for the stronger search
+    attempts: int                         # retrieve rounds done
+    trace: Annotated[list[dict], operator.add]
+    tokens: Annotated[int, operator.add]
+    tool_calls: Annotated[int, operator.add]
+    llm_calls: Annotated[int, operator.add]
+    # --- output ---
+    ranked_papers: list[RankedPaper]
+    evidence: list[EvidenceSpan]
