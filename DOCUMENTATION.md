@@ -16,8 +16,8 @@ This document explains how the repository is organised, what everyone must know 
 6. [Components](#6-components)
    - 6.1 [Writer agent](#61-writer-agent): done
    - 6.2 [Citation checker](#62-citation-checker): done (code and tests); judge validation on the hand-labelled set pending
-   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, full 200k-paper graph built and imported, Graph agent not started
-   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): Reader built (branch `reader-agent`); Planner and Search unassigned
+   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, full 200k-paper graph built and imported, KG agent implemented (offline tests; live end-to-end run pending)
+   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): Reader built (branch `reader-agent`); Planner unassigned; Search covered by the KG agent (pending sign-off)
    - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
 7. [Open decisions](#7-open-decisions)
 8. [Change log](#8-change-log)
@@ -38,8 +38,8 @@ We run **four variants**: single-agent or multi-agent, each with or without the 
 ```
 research query
    -> Planner        splits the query into sub-questions
-   -> Search agent   hybrid keyword + dense search over S2ORC (fallbacks: Semantic Scholar API, arXiv API)
-   -> Graph agent    KG condition only: adds papers to the KG, traverses it, re-ranks candidates
+   -> KG agent       finds candidate papers: KG search, then Semantic Scholar for poorly
+                     covered sub-questions (KG condition), or Semantic Scholar only (non-KG)
    -> Reader         extracts evidence passages tied to paper IDs
    -> Writer         writes a cited answer
    -> Citation checker  verifies each claim against its cited passage
@@ -47,11 +47,13 @@ research query
    -> answer
 ```
 
+The KG agent replaces the proposal's separate Search and Graph agents. Its `use_kg` flag is the only difference between the KG and non-KG conditions (see 6.3). This change is **pending sign-off** from the Planner and Reader owners.
+
 **Benchmarks and where each one reads from:**
 
 | Benchmark | What it scores | Read from |
 |---|---|---|
-| PaperFindingBench | ranked paper list | Search agent / Graph agent output (the Writer does **not** run) |
+| PaperFindingBench | ranked paper list | KG agent output, `candidates` (the Writer does **not** run) |
 | LitSearch | retrieval stage only | candidate list passed to the Reader |
 | ScholarQA-CS2 | final cited answer | Writer output, rendered with `to_sqa_json` |
 
@@ -83,6 +85,8 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 
 **Optional:** `pip install astabench` lets the renderer test validate output against AstaBench's official schema. You will need it later to run the benchmarks anyway.
 
+**Only if you run the KG agent:** add the `kg` extra (`pip install -e ".[dev,google,kg]"`), start the graph (see [6.3](#63-knowledge-graph-and-graph-agent)), and set `NEO4J_PASSWORD` (and optionally `S2_API_KEY`) in `.env`.
+
 **Only if you build the knowledge graph:** `kg_builder/` is a separate project with its own environment (uv, Python 3.12, an NVIDIA GPU, Docker for Neo4j). It does not use the `.venv` above, and the root `python -m pytest` does not run its tests. See [6.3](#63-knowledge-graph-and-graph-agent) and `kg_builder/DOCUMENTATION.md`.
 
 ---
@@ -102,9 +106,9 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 │   ├── llm.py                SHARED: model factory (one model for every agent)
 │   ├── writer/               Writer agent (done)
 │   ├── checker/              Citation checker
-│   ├── kg/                   Graph agent (to be added); reads the graph kg_builder builds
+│   ├── kg/                   KG agent (retrieval with corrective API fallback); reads the graph kg_builder builds
 │   ├── planner/              to be added
-│   ├── search/               to be added
+│   ├── search/               only if the KG agent does not take over search (see 1)
 │   ├── reader/               Reader agent (see src/litreview/reader/README.md)
 │   └── pipeline/             full graph + benchmark runner (to be added)
 ├── tests/
@@ -114,7 +118,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 └── kg_builder/               offline KG builder: S2ORC -> Neo4j (separate uv project, see 6.3)
 ```
 
-`kg_builder/` is the one exception to the rules below: it is a standalone batch pipeline with GPU-only dependencies (torch for CUDA 12.8, GLiNER), so it keeps its own `pyproject.toml`, `uv.lock`, tests and `.gitignore`, and is not part of the `litreview` package. Code that runs during a task (the Graph agent and its tools) goes in `src/litreview/kg/` as usual and talks to the finished graph through Neo4j, never by importing `kg_builder`.
+`kg_builder/` is the one exception to the rules below: it is a standalone batch pipeline with GPU-only dependencies (torch for CUDA 12.8, GLiNER), so it keeps its own `pyproject.toml`, `uv.lock`, tests and `.gitignore`, and is not part of the `litreview` package. Code that runs during a task (the KG agent) goes in `src/litreview/kg/` as usual and talks to the finished graph through Neo4j, never by importing `kg_builder`.
 
 **Rules for new components:**
 
@@ -142,8 +146,9 @@ Every object that passes between agents is a Pydantic model defined here.
 
 | Model | Produced by | Used by | Purpose |
 |---|---|---|---|
-| `SubQuestion` | Planner | Search, Reader, Writer | `sq_id`, `text` |
+| `SubQuestion` | Planner | KG agent, Reader, Writer | `sq_id`, `text` |
 | `CandidatePaper`, `PaperSection` | Search / Graph agent | Reader | one paper per (paper, sub-question), with full text; **proposal** from the Reader, to be agreed with the Search and Graph agent owners |
+| `Candidate`, `CandidatePassage` | KG agent | PaperFindingBench, LitSearch; the Reader once the handoff is agreed (see 7) | one ranked paper: `corpus_id`, `title`, `sq_ids` (primary first), `score` (reciprocal rank fusion), `paths` (how it was found), `passages` (abstract first, then KG chunks). `CandidatePassage` is not the Reader's `Passage` |
 | `Passage` | Reader's `get_evidence` tool | Reader, (checker) | one scored passage: `corpus_id`, `title`, `section`, `text`, `offsets`, `score` |
 | `RankedPaper` | Reader | metrics | deduplicated candidates re-ranked against the main query |
 | `EvidenceSpan` | Reader | Writer | one passage: `corpus_id`, `title`, `section`, `text`, `offsets`, `sq_id` |
@@ -154,7 +159,7 @@ Every object that passes between agents is a Pydantic model defined here.
 | `CheckReport`, `CheckResult`, `CitationCheck` | Citation checker | Writer, metrics | verdicts per claim and per citation |
 | `PackedSpan`, `PackedEvidence`, `LLMDraft`, `LLMRevision`, ... | Writer (internal) | Writer | internal to the Writer; others can ignore them |
 
-The **candidate paper** model (`CandidatePaper`) was proposed by the Reader; the Search and Graph agent owners should confirm or amend it, in particular whether full text travels in the candidate (`sections`) or is fetched by the Reader.
+There are two **candidate paper** models: the Reader's proposed `CandidatePaper` (one record per paper and sub-question, with full text) and the KG agent's `Candidate` (one ranked record per paper, with passages). The Reader reads only `CandidatePaper`; which model the handoff uses is open (see 7).
 
 ### 5.2 `state.py`: pipeline state
 
@@ -165,8 +170,8 @@ The **candidate paper** model (`CandidatePaper`) was proposed by the Reader; the
 | `query_id`, `query` | runner | input |
 | `budget_used` | every agent | each agent returns **only its own** usage, e.g. `{"tokens": 812, "tool_calls": 3}`; a reducer sums them |
 | `sub_questions` | Planner | |
-| `candidates` | Search agent | cached per query (see 5.4) |
-| `ranked_candidates` | Graph agent | KG condition only; the Reader reads this, falling back to `candidates` |
+| `candidates` | KG agent | ranked `list[Candidate]` in both conditions. `state.py` still types it `list[CandidatePaper]`, and the Reader cannot read it yet (see 7). Not cached per query yet (see 5.4 and 7) |
+| `ranked_candidates` | nobody yet | the Reader reads this, falling back to `candidates`; the KG agent does not write it |
 | `read_papers` | Reader | list of `RankedPaper`: candidates deduplicated and re-ranked against the main query |
 | `evidence` | Reader | list of `EvidenceSpan` |
 | `draft` | Writer | latest draft |
@@ -363,9 +368,51 @@ g.add_conditional_edges("checker", route_after_check, {"revise": "writer", "done
 
 ### 6.3 Knowledge graph and Graph agent
 
-**Status:** the **KG builder is done** (code and tests, in `kg_builder/`), and the **full graph is built**: 200,000 papers, imported into Neo4j on 2026-12-09 with every constraint and full-text index online and all six sanity checks at 0 (see [The current graph](#the-current-graph-full-build-2026-12-09)). The builder fixes made during the full run are on branch `kg/add-builder`, not yet merged into `main`. The **Graph agent is not started** (folder `src/litreview/kg/`, tests in `tests/kg/`). Remaining: merge `kg/add-builder`, freeze this build before any experiment run (keep its `out/*.csv.gz`, 2.7 GB; `./import.sh` rebuilds the database from them), then the Graph agent and its tools on top of it.
+**Status:** the **KG builder is done** (code and tests, in `kg_builder/`), and the **full graph is built**: 200,000 papers, imported into Neo4j on 2026-12-09 with every constraint and full-text index online and all six sanity checks at 0 (see [The current graph](#the-current-graph-full-build-2026-12-09)). The builder fixes made during the full run are merged (PR #12). The **KG agent is implemented** (`src/litreview/kg/`, offline tests in `tests/kg/`); its Cypher queries were checked against the live graph (Neo4j 5.26.34). Remaining: freeze this build before any experiment run (keep its `out/*.csv.gz`, 2.7 GB; `./import.sh` rebuilds the database from them), a live end-to-end run, and the KG → Reader handoff (see 7).
 
-**What it must do (from the proposal):** build a graph of papers and concepts from S2ORC, linked by citation, shared-concept and similarity edges. In the KG condition, the Graph agent takes the Search agent's candidates, adds them to the graph, traverses it to find more papers, and re-ranks the candidates.
+**What it must do (from the proposal):** build a graph of papers and concepts from S2ORC, linked by citation, shared-concept and similarity edges. In the KG condition, the Graph agent takes the Search agent's candidates, adds them to the graph, traverses it to find more papers, and re-ranks the candidates. The KG agent below implements the retrieval part as one agent; adding papers to the graph is deferred.
+
+#### The KG agent (`src/litreview/kg/`)
+
+One LangGraph subgraph, wrapped as one pipeline node like the Writer. The LLM only parses sub-questions and grades hits; every graph query is fixed, parameterised, read-only Cypher.
+
+```
+parse --use_kg--> kg_search -> grade --all covered--> enrich -> format
+  |                               \--some low------> api_search --^
+  \--use_kg=False-----------------------------------> api_search
+```
+
+1. **parse:** one LLM call turns each sub-question into search keywords and entity names (falls back to the whole query as `SQ0` when there are no sub-questions).
+2. **kg_search** (KG condition): seeds from `paper_ft` and `entity_ft`, one hop over `cites`, `cited_by`, `coupled` and `concept`, a fused score, the top `top_k` papers, then chunk passages for them.
+3. **grade** (KG condition): one LLM call per sub-question keeps the relevant hits. A sub-question with fewer than `min_relevant` relevant papers is *low*.
+4. **api_search:** Semantic Scholar search for each low sub-question (every sub-question in the non-KG condition).
+5. **enrich:** resolves cited works outside the graph through Semantic Scholar (by DOI, arXiv id or exact title) and fills missing abstracts from arXiv. Papers with no `corpus_id` are dropped and counted in the log.
+6. **format:** reciprocal rank fusion over every per-sub-question list, deduplicated by `corpus_id`, sorted by score, then `corpus_id`.
+
+| | |
+|---|---|
+| **Reads from state** | `query`, `sub_questions` |
+| **Writes to state** | `candidates` (`list[Candidate]`, see 5.1), `budget_used` (LLM tokens; tool calls = Cypher queries + HTTP requests) |
+
+```python
+from litreview.kg import build_kg_graph, make_kg_node
+from litreview.kg.apis import ArxivClient, S2Client
+from litreview.kg.neo4j_client import Neo4jKG
+from litreview.llm import get_chat_model
+
+kg = Neo4jKG.connect(uri, user, password)   # raises if Neo4j is unreachable
+kg_node = make_kg_node(build_kg_graph(get_chat_model(), kg, S2Client(api_key), ArxivClient(),
+                                      use_kg=True, top_k=20, min_relevant=3))
+# non-KG condition: build_kg_graph(llm, None, S2Client(api_key), ArxivClient(), use_kg=False)
+```
+
+**Settings:** `top_k` and `min_relevant` are arguments of `build_kg_graph`. The search constants (`SEED_K`, `EXPAND_LIMIT`, `MAX_DF`, `COUPLED_NORM`, `EXPAND_DECAY`, `MAX_PASSAGES`, `GRADE_ABSTRACT_CHARS`, `MAX_TITLE_LOOKUPS`, `RRF_K`) live at the top of `kg/graph.py`; tune them on the dev split, then freeze them (5.4). `PARSE_INSTRUCTIONS` and `GRADE_INSTRUCTIONS` are exported for the single-agent variant.
+
+**Errors:**
+
+- Neo4j unreachable in a KG run raises. Falling back to the API would silently turn it into a non-KG run.
+- Semantic Scholar or arXiv 429, 5xx or timeout: three retries with 1/2/4 s backoff (honouring `Retry-After`), then the call is skipped and logged. Requests are spaced at least 1 s (Semantic Scholar) and 3 s (arXiv) apart.
+- Unparseable LLM output is retried once. A failed parse uses the sub-question text as keywords; a failed grade keeps all hits and also searches the API.
 
 #### The builder (`kg_builder/`)
 
@@ -461,21 +508,21 @@ For `kg_rank`, the full-text indexes give query relevance (`CALL db.index.fullte
 | `kg_expand` | read | `seed_ids`, `edge_types` (`cites`, `cited_by`, `shares_concept`, `similar_to`), `hops`, `limit` | candidate papers **with the edge path that reached each** |
 | `kg_rank` | read | `seed_ids`, `candidate_ids`, query | ranked list of `{corpus_id, score}` |
 
-The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_concepts` stays internal to the Graph agent.
+The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_concepts` stays internal to the Graph agent. The KG agent implements `kg_expand` and `kg_rank` as fixed Cypher inside its subgraph, not as MCP tools; `kg_upsert` and `extract_concepts` are deferred.
 
 #### Requirements from the rest of the system
 
-- **Output:** write `ranked_candidates` to the state. Define a candidate model in `schemas.py` together with the Search agent owner, since both produce candidate lists. It should include `corpus_id`, `score`, and where the paper came from (`search_corpus` or `kg_expand`, plus the edge path).
+- **Output:** write `ranked_candidates` to the state. Define a candidate model in `schemas.py` together with the Search agent owner, since both produce candidate lists. It should include `corpus_id`, `score`, and where the paper came from (`search_corpus` or `kg_expand`, plus the edge path). *Deviation:* the KG agent writes `candidates` as `list[Candidate]`, whose `paths` record where each paper came from; the Reader handoff is open (see 7).
 - **Log edge paths.** The "KG-sourced share" metric counts papers that entered through `kg_expand`, computed from the logged paths.
-- **Freeze the KG** before any run. Use a per-task overlay for new papers and discard it after each task, so results don't depend on task order.
-- **Use the cached search results** as input, so KG and non-KG runs start from identical candidates.
+- **Freeze the KG** before any run. Use a per-task overlay for new papers and discard it after each task, so results don't depend on task order. *The KG agent only reads, so the graph stays frozen; the overlay is deferred.*
+- **Use the cached search results** as input, so KG and non-KG runs start from identical candidates. *Deviation:* there is no separate Search agent and no cache yet; both conditions call Semantic Scholar live (see 7).
 - Use paper IDs that match S2ORC `corpus_id` (PaperFindingBench gold papers use the same IDs).
 - Report token and tool-call usage through `budget_used`.
 - Connect to Neo4j with the official `neo4j` Python driver (add it as an optional dependency of `litreview`), with the URI and password in the root `.env`. Do not import `kg_builder` code at runtime: it pulls in torch and GPU models.
 
 #### Gaps between the builder and the proposal
 
-- **No write path.** The builder bulk-imports a frozen database; nothing yet implements `kg_upsert` or the per-task overlay.
+- **No write path.** The builder bulk-imports a frozen database; nothing yet implements `kg_upsert` or the per-task overlay (deferred; the KG agent only reads).
 - **`extract_concepts` at run time.** The builder's entity model (GLiNER-relex) needs a GPU and torch. Overlay papers need either the same model inside the Graph agent or a cheaper extractor whose output matches the graph's entity names (`e:<normalized name>`).
 - **Coverage.** Only papers with a DBLP or ACL id are in the graph, and many references end at an `ExternalWork` (only about 3% of references have a DOI and 6.5% an arXiv id). Search results outside the 200k papers have no node until they are upserted.
 - **Noise.** Extraction is zero-shot, so entities, relations and theme labels are noisy (see "Limitations" in `kg_builder/README.md`).
@@ -493,6 +540,11 @@ The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_c
 | `kg_builder/import.sh`, `schema.cypher` | Neo4j bulk import, constraints, full-text indexes |
 | `kg_builder/preflight.sh`, `checks.cypher` | the gate: tests, 200-paper run, resume check, import, six sanity checks |
 | `kg_builder/tests/` | offline unit, contract and source-scan tests; `-m gpu` runs golden tests against the real models |
+| `src/litreview/kg/graph.py` | KG agent: nodes, routing, `build_kg_graph`, `make_kg_node`, search constants |
+| `src/litreview/kg/neo4j_client.py` | read-only Cypher (seeds, expansion, passages) and Lucene escaping; `neo4j` imported lazily |
+| `src/litreview/kg/apis.py` | Semantic Scholar and arXiv clients with retry and rate limiting |
+| `src/litreview/kg/prompts.py` | `PARSE_INSTRUCTIONS`, `GRADE_INSTRUCTIONS` and the LLM output schemas |
+| `tests/kg/` | offline tests with fakes and `httpx.MockTransport`; no keys, no Neo4j |
 
 ---
 
@@ -503,7 +555,7 @@ The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_c
 | Agent | Must produce | Notes |
 |---|---|---|
 | **Planner** | `sub_questions`: list of `SubQuestion` with IDs `SQ1`, `SQ2`, ... | no tools. **Decompose each query into at most 3 sub-questions** (the prompt must say so): the Reader retrieves and checks evidence per sub-question, so each extra one costs rerank calls and judge tokens. The Writer falls back to the whole query (`SQ0`) if this is empty |
-| **Search agent** | `candidates` | tools: `search_corpus`, `get_paper`, `s2_fetch`, `arxiv_fetch`. Results cached per query via `cache_results` (harness) |
+| **Search agent** | `candidates` | covered by the KG agent with `use_kg=False` (see 6.3), pending sign-off from the Planner and Reader owners |
 | **Reader** | `evidence`: list of `EvidenceSpan` | tool: `get_evidence`. **Must set `sq_id`** on every span (the sub-question it was retrieved for) and include the paper `title`, because the Writer has no tools to look anything up. **Built** on branch `reader-agent`: dedup, hybrid retrieval (Cloudflare embeddings + BM25, RRF, Cohere rerank), an LLM sufficiency loop, and paper re-ranking; eval in `scripts/eval_reader.py`. See `src/litreview/reader/README.md` |
 
 Also from the proposal: the candidate list that reaches the Reader is what LitSearch scores, so it must be logged.
@@ -527,22 +579,20 @@ Also from the proposal: the candidate list that reaches the Reader is what LitSe
 
 ```python
 from langgraph.graph import END, START, StateGraph
+from litreview.kg import build_kg_graph, make_kg_node
 from litreview.state import PipelineState
 from litreview.writer import should_revise
 
 g = StateGraph(PipelineState)
 g.add_node("planner", planner_node)
-g.add_node("search", search_node)
-g.add_node("graph_agent", graph_node)        # KG condition only
+g.add_node("kg", make_kg_node(build_kg_graph(llm, kg, s2, arxiv, use_kg=USE_KG)))  # see 6.3
 g.add_node("reader", reader_node)
 g.add_node("writer", writer_node)            # see 6.1
 g.add_node("checker", checker_node)
 
 g.add_edge(START, "planner")
-g.add_edge("planner", "search")
-g.add_conditional_edges("search", lambda s: "graph_agent" if USE_KG else "reader",
-                        {"graph_agent": "graph_agent", "reader": "reader"})
-g.add_edge("graph_agent", "reader")
+g.add_edge("planner", "kg")
+g.add_edge("kg", "reader")                   # needs the candidate model agreed first (see 7)
 g.add_edge("reader", "writer")
 g.add_edge("writer", "checker")
 g.add_conditional_edges("checker", lambda s: "writer" if should_revise(s) else END,
@@ -562,8 +612,9 @@ pipeline = g.compile()
 | Whether `partial` triggers a revision | Writer + checker | currently yes |
 | Keeping the round-0 check report (`check_history`) | checker + pipeline | added (PR "Extend shared contracts") |
 | Fixed judge model separate from the backbone | whole team | proposed |
-| Candidate paper model in `schemas.py` | Search + KG | to do |
-| What `similar_to` means (the graph has coupling and themes, no embedding similarity) | KG | open |
+| Candidate paper model in `schemas.py` | Reader + KG | open. The KG agent emits `Candidate` (`sq_ids`, `passages`); the Reader's `dedup_candidates` reads `CandidatePaper.sq_id` and `.sections`, so KG output cannot feed the Reader yet. Either the Reader reads `Candidate`, or a converter maps it to `CandidatePaper` |
+| What `similar_to` means (the graph has coupling and themes, no embedding similarity) | KG | decided: the `COUPLED` edge (bibliographic coupling). Theme expansion is deferred until it shows a recall gain on the dev split |
+| Caching API results (rule 5.4.4) | KG + pipeline | open. The KG agent does not cache Semantic Scholar results, so the KG and non-KG conditions (and repeat runs) can see different API results |
 | How `kg_upsert` and the per-task overlay work on a frozen Neo4j graph | KG + pipeline | open |
 | Which extractor `extract_concepts` uses for overlay papers at run time | KG | open |
 | `max_evidence_tokens` | Writer | set during the dev pilot |
@@ -575,6 +626,7 @@ pipeline = g.compile()
 
 | Date | Change |
 |---|---|
+| 2026-12-13 | Added the KG agent (`src/litreview/kg/`): KG search, LLM coverage grading, Semantic Scholar/arXiv fallback and reciprocal rank fusion into `list[Candidate]`. Added `Candidate` and `CandidatePassage` to `schemas.py` and the `kg` extra. Documented it in 1, 2, 3, 5.1, 5.2, 6.3–6.5 and 7; the Search-agent takeover and the Reader handoff are still open. |
 | 2026-12-09 | Full 200k-paper graph built and imported; recorded its size, integrity checks and the builder fixes from the full run (6.3). |
 | 2026-11-30 | Added `kg_builder/` (offline S2ORC → Neo4j KG builder) as a standalone subproject; documented its graph and how the Graph agent should use it (6.3). |
 | 2026-11-30 | Added the Citation checker (`src/litreview/checker/`); `check_history` in `PipelineState`; documented it in 6.2. |

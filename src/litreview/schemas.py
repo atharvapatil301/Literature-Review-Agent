@@ -113,6 +113,23 @@ class PackedEvidence(BaseModel):
     def by_eid(self) -> dict[str, PackedSpan]:
         return {s.eid: s for s in self.spans}
 
+class CandidatePassage(BaseModel):
+    """A text passage from one candidate paper, for the Reader."""
+    section: Optional[str] = None      # "abstract" for abstract passages
+    text: str
+    offsets: tuple[int, int]           # KG chunk start/end; abstract = (0, len)
+
+
+class Candidate(BaseModel):
+    """Produced by the KG agent. One paper for the Reader, ranked."""
+    corpus_id: str                     # S2ORC corpus id, no "s2:" prefix
+    title: str
+    sq_ids: list[str]                  # first entry is the primary sub-question
+    score: float                       # reciprocal rank fusion over all sub-question lists
+    paths: list[str] = Field(default_factory=list)   # "paper_ft", "cites<-s2:123", "s2_search", ...
+    passages: list[CandidatePassage] = Field(default_factory=list)  # abstract passage first, if any
+
+
 
 # ---------------------------------------------------------------------------
 # 2. What the LLM returns (structured output schema)
