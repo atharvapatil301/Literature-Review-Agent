@@ -65,18 +65,19 @@ def test_fixture_papers_are_well_formed():
             pos = s["end"] + 2
 
 
-def test_evalset_uses_every_paper_with_duplicates():
+def test_evalset_uses_every_paper_and_shares_papers_across_sub_questions():
     papers, items = load_papers(), load_evalset()
     used = set()
     for item in items:
         cands = candidates_for(item, papers)
         sq_ids = {sq.sq_id for sq in sub_questions_of(item)}
-        assert {c.sq_id for c in cands} == sq_ids
-        merged, sqs = dedup_candidates(cands)
-        assert len(merged) < len(cands)           # every query has a cross-SQ duplicate
-        for c in merged.values():
+        assert {s for c in cands for s in c.sq_ids} == sq_ids
+        assert len({c.corpus_id for c in cands}) == len(cands)     # one record per paper
+        assert any(len(c.sq_ids) > 1 for c in cands)               # a paper serving 2+ sub-questions
+        assert [c.score for c in cands] == sorted((c.score for c in cands), reverse=True)  # ranked
+        for c in cands:
             assert body_text(c)
-        used |= set(merged)
+        used |= {c.corpus_id for c in cands}
     assert used == set(papers)
 
 

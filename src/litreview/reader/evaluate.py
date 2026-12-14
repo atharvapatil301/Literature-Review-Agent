@@ -54,15 +54,14 @@ def load_evalset(path: Optional[str] = None) -> list[dict]:
 
 
 def candidates_for(item: dict, papers: dict[str, dict]) -> list[CandidatePaper]:
-    """The eval item's candidate list in the Graph agent's output shape:
-    one CandidatePaper per (paper, sub-question), full text attached."""
+    """The eval item's candidate list in the KG agent's output shape: one
+    CandidatePaper per paper, in rank order, with its sub-questions and full text."""
     out = []
     for c in item["candidates"]:
         p = papers[c["corpus_id"]]
         out.append(CandidatePaper(
             corpus_id=p["corpus_id"], title=p["title"], abstract=p.get("abstract"),
-            sq_id=c["sq_id"], score=c.get("score", 0.0), source=c.get("source", "search_corpus"),
-            edge_path=c.get("edge_path", []),
+            sq_ids=c["sq_ids"], score=c.get("score", 0.0), paths=c.get("paths", []),
             sections=[PaperSection(**s) for s in p["sections"]]))
     return out
 

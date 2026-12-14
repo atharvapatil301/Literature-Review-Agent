@@ -2,9 +2,8 @@
 
 Two pure functions, no I/O:
 
-  dedup_candidates  the Graph agent returns one record per (paper, sub-question),
-                    so a paper found for two sub-questions arrives twice. Keep one
-                    copy, remember every sq_id it came from.
+  dedup_candidates  index the KG agent's candidates by corpus_id, with the
+                    sub-questions each one serves (tolerates a repeated paper).
   chunk_paper       split each section into passages of about CHUNK_CHARS,
                     cut at sentence ends, overlapping by about OVERLAP_CHARS.
                     Offsets point into the paper's body text, so
@@ -22,25 +21,23 @@ _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\[\"'])")
 
 
 def dedup_candidates(candidates: list[CandidatePaper]) -> tuple[dict[str, CandidatePaper], dict[str, list[str]]]:
-    """Returns (corpus_id -> paper, corpus_id -> sq_ids in first-seen order).
+    """Returns (corpus_id -> paper, corpus_id -> sq_ids), in rank order.
 
-    The copy kept is the one with the highest retriever score; if a later
-    copy carries full text and the kept one does not, its sections are used.
+    The KG agent already sends one record per paper, so this is mostly an
+    index. A repeated corpus_id is still tolerated: its sq_ids are merged,
+    the first copy is kept, and missing text is taken from a later copy.
     """
     papers: dict[str, CandidatePaper] = {}
     sqs: dict[str, list[str]] = {}
     for c in candidates:
         cid = str(c.corpus_id)
         if cid not in papers:
-            papers[cid], sqs[cid] = c, [c.sq_id]
+            papers[cid], sqs[cid] = c, list(dict.fromkeys(c.sq_ids))
             continue
-        if c.sq_id not in sqs[cid]:
-            sqs[cid].append(c.sq_id)
+        sqs[cid] += [s for s in c.sq_ids if s not in sqs[cid]]
         kept = papers[cid]
-        best = c if c.score > kept.score else kept
-        sections = best.sections or kept.sections or c.sections
-        abstract = best.abstract or kept.abstract or c.abstract
-        papers[cid] = best.model_copy(update={"sections": sections, "abstract": abstract})
+        papers[cid] = kept.model_copy(update={"sections": kept.sections or c.sections,
+                                              "abstract": kept.abstract or c.abstract})
     return papers, sqs
 
 
