@@ -5,6 +5,7 @@
     python -m venv .venv
     source .venv/bin/activate        # Windows: .venv\Scripts\activate
     pip install -e ".[dev,google]"   # or [dev,anthropic] / [dev,openai]
+                                     # add kg to run the KG agent, e.g. [dev,google,kg]
     python -m pytest -v
 
 ## Layout
@@ -14,11 +15,12 @@
         writer/        Writer agent
         checker/       Citation checker (see src/litreview/checker/README.md)
         reader/        Reader agent (see src/litreview/reader/README.md)
-        kg/            Graph agent (to be added); reads the graph kg_builder builds
+        kg/            KG retrieval agent with corrective API fallback; reads the graph kg_builder builds
     tests/
         writer/        one test folder per component
         checker/
         reader/
+        kg/
     kg_builder/        offline S2ORC -> Neo4j graph builder; separate uv project
                        (Python 3.12, CUDA GPU), see kg_builder/README.md
 
