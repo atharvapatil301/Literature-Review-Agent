@@ -114,6 +114,30 @@ def test_retry_gives_up_after_3_retries_and_returns_empty():
     assert s2._test_sleeps == [1.0, 2.0, 4.0]
 
 
+@pytest.mark.parametrize("retry_after", ["0", "Wed, 21 Oct 2015 07:28:00 GMT"])
+def test_retry_never_sooner_than_min_interval(retry_after):
+    # S2 allows 1 request per second across all endpoints: a retry counts too.
+    responses = iter([
+        httpx.Response(429, headers={"Retry-After": retry_after}),
+        httpx.Response(200, json={"total": 0, "data": []}),
+    ])
+    s2 = client(lambda req: next(responses), min_interval=1.0)
+
+    assert s2.search("rag", limit=5) == []
+    assert len(s2._test_requests) == 2
+    assert s2._test_sleeps == [1.0]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_rejected_api_key_raises_without_retry(status):
+    s2 = client(lambda req: httpx.Response(status, json={"message": "Forbidden"}), api_key="bad")
+
+    with pytest.raises(RuntimeError, match=str(status)):
+        s2.search("rag", limit=5)
+    assert len(s2._test_requests) == 1
+    assert s2._test_sleeps == []
+
+
 ATOM = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>

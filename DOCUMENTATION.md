@@ -409,7 +409,8 @@ kg_node = make_kg_node(build_kg_graph(get_chat_model(), kg, S2Client(api_key), A
 **Errors:**
 
 - Neo4j unreachable in a KG run raises. Falling back to the API would silently turn it into a non-KG run.
-- Semantic Scholar or arXiv 429, 5xx or timeout: three retries with 1/2/4 s backoff (honouring `Retry-After`), then the call is skipped and logged. Requests are spaced at least 1 s (Semantic Scholar) and 3 s (arXiv) apart.
+- Semantic Scholar or arXiv 429, 5xx or timeout: three retries with 1/2/4 s backoff (honouring `Retry-After`), then the call is skipped and logged. Every request, retries included, is spaced at least 1.1 s (Semantic Scholar: 1 request per second per key across all endpoints, plus a margin for network jitter) or 3 s (arXiv) after the previous one. Share one `S2Client` across all queries in a process; the spacing is per instance.
+- A 401 or 403 (a rejected API key) raises instead of returning empty results.
 - Unparseable LLM output is retried once. A failed parse uses the sub-question text as keywords; a failed grade keeps all hits and also searches the API.
 
 #### The builder (`kg_builder/`)
