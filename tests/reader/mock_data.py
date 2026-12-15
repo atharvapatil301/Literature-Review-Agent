@@ -1,7 +1,7 @@
 """Small hand-built candidates for the unit tests (made-up text).
 
-Three papers; P-RAG is retrieved for both sub-questions (a duplicate the
-Reader must merge). P-COOK is an off-topic distractor.
+Three papers, in the KG agent's output shape (one record per paper, ranked).
+P-RAG serves both sub-questions; P-COOK is an off-topic distractor.
 """
 
 from litreview.schemas import CandidatePaper, PaperSection, SubQuestion
@@ -58,9 +58,8 @@ def make_candidates() -> list[CandidatePaper]:
                 abstract="We generate cooking recipes with a language model.",
                 sections=_sections(("1 Recipes", COOK_TEXT)))
     return [
-        CandidatePaper(**rag, sq_id="SQ1", score=0.9),
-        CandidatePaper(**cook, sq_id="SQ1", score=0.2),
-        CandidatePaper(**hall, sq_id="SQ2", score=0.8),
-        CandidatePaper(**rag, sq_id="SQ2", score=0.7, source="kg_expand",
-                       edge_path=["s2:1002", "cites", "s2:1001"]),
+        CandidatePaper(**rag, sq_ids=["SQ1", "SQ2"], score=0.032,
+                       paths=["paper_ft", "cites<-s2:1002"]),
+        CandidatePaper(**hall, sq_ids=["SQ2"], score=0.016, paths=["paper_ft"]),
+        CandidatePaper(**cook, sq_ids=["SQ1"], score=0.016, paths=["s2_search"]),
     ]

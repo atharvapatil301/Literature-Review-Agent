@@ -3,19 +3,19 @@ from litreview.schemas import CandidatePaper
 from tests.reader.mock_data import make_candidates
 
 
-def test_dedup_merges_sq_ids_and_keeps_best_copy():
+def test_dedup_indexes_papers_and_sub_questions_in_rank_order():
     papers, sqs = dedup_candidates(make_candidates())
-    assert set(papers) == {"1001", "1002", "1003"}
-    assert sqs["1001"] == ["SQ1", "SQ2"]
-    assert papers["1001"].score == 0.9          # the higher-scored copy wins
+    assert list(papers) == ["1001", "1002", "1003"]
+    assert sqs == {"1001": ["SQ1", "SQ2"], "1002": ["SQ2"], "1003": ["SQ1"]}
     assert papers["1001"].sections               # full text kept
 
 
-def test_dedup_takes_sections_from_any_copy():
-    a = CandidatePaper(corpus_id="1", title="t", sq_id="SQ1", score=0.9)            # no text
-    b = make_candidates()[0].model_copy(update={"corpus_id": "1", "sq_id": "SQ2", "score": 0.1})
+def test_dedup_tolerates_a_repeated_paper():
+    a = CandidatePaper(corpus_id="1", title="t", sq_ids=["SQ1"], score=0.9)          # no text
+    b = make_candidates()[0].model_copy(update={"corpus_id": "1", "sq_ids": ["SQ2", "SQ1"], "score": 0.1})
     papers, sqs = dedup_candidates([a, b])
-    assert papers["1"].score == 0.9 and papers["1"].sections and sqs["1"] == ["SQ1", "SQ2"]
+    assert len(papers) == 1 and sqs["1"] == ["SQ1", "SQ2"]
+    assert papers["1"].score == 0.9 and papers["1"].sections    # first copy kept, text filled in
 
 
 def test_chunk_offsets_point_into_body_text():
@@ -43,14 +43,14 @@ def test_chunks_cover_every_section_end_to_end():
 
 def test_long_sentence_is_split_at_words():
     text = "word " * 600
-    paper = CandidatePaper(corpus_id="9", title="t", sq_id="SQ1",
+    paper = CandidatePaper(corpus_id="9", title="t", sq_ids=["SQ1"],
                            sections=[{"heading": "1", "text": text, "start": 0, "end": len(text)}])
     passages = chunk_paper(paper, size=200, overlap=0)
     assert len(passages) > 5 and all(len(p.text) <= 200 for p in passages)
 
 
 def test_abstract_only_paper_gives_one_passage():
-    p = CandidatePaper(corpus_id="7", title="t", abstract="An abstract.", sq_id="SQ1")
+    p = CandidatePaper(corpus_id="7", title="t", abstract="An abstract.", sq_ids=["SQ1"])
     (only,) = chunk_paper(p)
     assert only.section == "Abstract" and only.text == "An abstract."
-    assert chunk_paper(CandidatePaper(corpus_id="8", title="t", sq_id="SQ1")) == []
+    assert chunk_paper(CandidatePaper(corpus_id="8", title="t", sq_ids=["SQ1"])) == []

@@ -81,14 +81,49 @@ EXPAND_QUERIES = {
     ),
 }
 
-PASSAGES_Q = (
-    "CALL db.index.fulltext.queryNodes('chunk_ft', $q, {limit: $ft_limit}) YIELD node, score\n"
-    "MATCH (p:Paper)-[:HAS_SECTION]->(s:Section)-[:HAS_CHUNK]->(node)\n"
-    "WHERE p.work_id IN $ids AND coalesce(s.section_type, '') <> 'abstract'\n"
-    "RETURN p.work_id AS work_id, node.text AS text, node.start AS start, node.end AS end,\n"
-    "       s.heading AS heading, s.section_type AS section_type, score\n"
-    "ORDER BY score DESC, work_id, start"
+SECTIONS_Q = (
+    "UNWIND $ids AS wid\n"
+    # :Work:Paper hits the Work.work_id unique index; :Paper alone scans all 200k nodes.
+    "MATCH (p:Work:Paper {work_id: wid})-[:HAS_SECTION]->(s:Section)-[:HAS_CHUNK]->(c:Chunk)\n"
+    "RETURN p.work_id AS work_id, s.section_id AS section_id, s.heading AS heading,\n"
+    "       s.section_type AS section_type, c.text AS text, c.start AS start, c.end AS end\n"
+    "ORDER BY work_id, start\n"
+    "LIMIT $limit"
 )
+
+# Generous row cap: a paper's cleaned text is at most 16,000 chars (kg_builder
+# MAX_CHARS) in chunks of up to 300 words, so real papers have far fewer chunks.
+MAX_CHUNKS_PER_PAPER = 200
+
+
+def _rebuild_sections(rows: list[dict]) -> dict[str, list[dict]]:
+    """Chunk rows (sorted by work_id, start) -> work_id -> sections in text order.
+
+    Section nodes store only heading and section_type, so each section's text
+    and offsets come from its chunks. Chunks don't overlap and the builder's
+    cleaned text has only whitespace between them (control characters and
+    newlines are mapped to spaces), so filling the gaps with spaces rebuilds
+    the text exactly, in the same coordinates as the chunk offsets.
+    """
+    by_paper: dict[str, dict[str, dict]] = {}
+    for r in rows:
+        sections = by_paper.setdefault(r["work_id"], {})
+        sec = sections.get(r["section_id"])
+        if sec is None:
+            heading = (r.get("heading") or "").strip() or r.get("section_type") or "Section"
+            sec = sections[r["section_id"]] = {"heading": heading, "start": r["start"],
+                                               "end": r["start"], "parts": []}
+        start, text = r["start"], r["text"] or ""
+        if start < sec["end"]:              # defensive: never expected, chunks don't overlap
+            text, start = text[sec["end"] - start:], sec["end"]
+        sec["parts"].append(" " * (start - sec["end"]) + text)
+        sec["end"] = start + len(text)
+    out: dict[str, list[dict]] = {}
+    for wid, sections in by_paper.items():
+        out[wid] = sorted(({"heading": s["heading"], "text": "".join(s["parts"]),
+                            "start": s["start"], "end": s["end"]} for s in sections.values()),
+                          key=lambda s: s["start"])
+    return out
 
 
 class Neo4jKG:
@@ -156,34 +191,13 @@ class Neo4jKG:
             {"seeds": list(seed_ids), "limit": limit, "coupled_norm": coupled_norm, "max_df": max_df},
         )
 
-    def passages(
-        self,
-        paper_ids: list[str],
-        keywords: str,
-        limit_per_paper: int,
-        *,
-        ft_limit: int = 500,
-    ) -> list[dict]:
-        q = escape_lucene(keywords)
-        if not paper_ids or not q or limit_per_paper <= 0:
-            return []
-        # shortcut: global chunk_ft pool limit can miss expansion papers; measure hit rate on dev split before adding per-paper query
-        pool_limit = max(ft_limit, len(paper_ids) * limit_per_paper * 10)
-        rows = self._query(PASSAGES_Q, {"q": q, "ids": list(paper_ids), "ft_limit": pool_limit})
-        counts: dict[str, int] = {}
-        out: list[dict] = []
-        for r in rows:
-            wid = r["work_id"]
-            if counts.get(wid, 0) >= limit_per_paper:
-                continue
-            counts[wid] = counts.get(wid, 0) + 1
-            section = (r.get("heading") or "").strip() or r.get("section_type")
-            out.append({
-                "work_id": wid,
-                "section": section,
-                "text": r["text"],
-                "start": r["start"],
-                "end": r["end"],
-                "score": r.get("score"),
-            })
-        return out
+    def sections(self, paper_ids: list[str]) -> dict[str, list[dict]]:
+        """Full text of KG papers: work_id -> [{heading, text, start, end}] in text order.
+
+        One query for all ids. Papers without chunks are absent from the result.
+        """
+        ids = list(dict.fromkeys(paper_ids))
+        if not ids:
+            return {}
+        rows = self._query(SECTIONS_Q, {"ids": ids, "limit": len(ids) * MAX_CHUNKS_PER_PAPER})
+        return _rebuild_sections(rows)

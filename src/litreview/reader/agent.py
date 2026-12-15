@@ -4,8 +4,8 @@
                            |
                            +--(all sufficient, or out of rounds)--> rank -> END
 
-dedup     The Graph agent returns papers per sub-question, so one paper can
-          arrive several times. Keep one copy and every sq_id it came with.
+dedup     Index the KG agent's candidates by corpus_id, with the sub-questions
+          each one serves (a repeated record is merged, just in case).
 retrieve  For each pending sub-question, get_evidence over the papers retrieved
           for it; keep the best k passages, at most MAX_PER_PAPER (3) per paper. After a failed check, the stronger search adds the judge's
           rewrites as extra queries and doubles the rerank pool.
@@ -260,11 +260,11 @@ def run_reader(reader_graph, query: str, candidates, sub_questions=None, query_i
 
 def make_reader_node(reader_graph) -> Callable[[PipelineState], dict]:
     """Wrap the compiled subgraph as one node of the team pipeline. Reads the
-    Graph agent's ranked_candidates (KG condition) or the Search agent's
-    candidates, and writes evidence, read_papers and budget_used."""
+    KG agent's candidates (both conditions) and writes evidence, read_papers
+    and budget_used."""
 
     def reader_node(state: PipelineState) -> dict:
-        candidates = state.get("ranked_candidates") or state.get("candidates") or []
+        candidates = state.get("candidates") or []
         out = run_reader(reader_graph, state["query"], candidates,
                          state.get("sub_questions") or [], state.get("query_id", ""))
         return {

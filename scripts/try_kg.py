@@ -6,6 +6,8 @@
 
 Needs LITREVIEW_MODEL (and its API key) in .env, plus NEO4J_PASSWORD for KG runs.
 Each run spends LLM tokens and makes Semantic Scholar and arXiv requests.
+Prints the ranked CandidatePaper list: score, sub-questions, paths, and how
+much text each paper carries (KG full text, or abstract only).
 """
 
 import argparse
@@ -59,10 +61,12 @@ def main():
     for rank, c in enumerate(candidates, start=1):
         extra = len(c.paths) - MAX_PATHS_SHOWN
         paths = ", ".join(c.paths[:MAX_PATHS_SHOWN]) + (f" (+{extra} more)" if extra > 0 else "")
-        sections = ", ".join(p.section or "-" for p in c.passages)
+        chars = sum(len(sec.text) for sec in c.sections)
+        text = (f"{len(c.sections)} sections, {chars} chars" if c.sections
+                else "abstract only" if c.abstract else "no text")
         print(f"{rank:>3}. {c.corpus_id:<11} {c.score:.4f}  {','.join(c.sq_ids):<11} {c.title[:70]}")
         print(f"     paths: {paths}")
-        print(f"     passages: {len(c.passages)} [{sections}]")
+        print(f"     text:  {text}")
     print(f"\nbudget_used: {out['budget_used']}")
 
 

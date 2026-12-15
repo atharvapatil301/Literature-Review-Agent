@@ -5,7 +5,7 @@ Writer and Citation checker all import the same definitions.
 
 Three groups of models:
   1. Inputs the Writer reads (from the Planner and Reader), and the
-     candidate papers the Reader reads (from the Search / Graph agent).
+     candidate papers the Reader reads (from the KG agent).
   2. What the LLM is asked to produce (LLMDraft) - no IDs, no evidence map.
   3. What the Writer hands on (Draft) and what the checker sends back.
 """
@@ -37,20 +37,19 @@ class PaperSection(BaseModel):
 
 
 class CandidatePaper(BaseModel):
-    """Produced by the Search / Graph agent; read by the Reader.
+    """Produced by the KG agent in both conditions; read by the Reader.
 
-    PROPOSAL (Reader): agree the final fields with the Search and Graph agent
-    owners. One record per (paper, sub-question) it was retrieved for, so the
-    same corpus_id can appear several times; the Reader deduplicates.
+    One record per paper, already deduplicated; the list order is the rank.
+    Where a paper came from follows from `paths`: it is KG-sourced if any
+    path is not "s2_search".
     """
-    corpus_id: str
+    corpus_id: str                                     # S2ORC corpus id, no "s2:" prefix
     title: str
     abstract: Optional[str] = None
-    sq_id: str                                   # the sub-question it was retrieved for
-    score: float = 0.0                           # retriever's score (higher is better)
-    source: Literal["search_corpus", "kg_expand"] = "search_corpus"
-    edge_path: list[str] = Field(default_factory=list)  # kg_expand only, e.g. ["s2:1", "CITES", "s2:2"]
-    sections: list[PaperSection] = Field(default_factory=list)  # full text; empty = abstract only
+    sq_ids: list[str]                                  # every sub-question it was found for, primary first
+    score: float = 0.0                                 # RRF over the per-sub-question lists
+    paths: list[str] = Field(default_factory=list)     # "paper_ft", "cites<-s2:123", "s2_search", ...
+    sections: list[PaperSection] = Field(default_factory=list)  # full text from the KG; empty = abstract only
 
 
 class Passage(BaseModel):
@@ -112,23 +111,6 @@ class PackedEvidence(BaseModel):
     @property
     def by_eid(self) -> dict[str, PackedSpan]:
         return {s.eid: s for s in self.spans}
-
-class CandidatePassage(BaseModel):
-    """A text passage from one candidate paper, for the Reader."""
-    section: Optional[str] = None      # "abstract" for abstract passages
-    text: str
-    offsets: tuple[int, int]           # KG chunk start/end; abstract = (0, len)
-
-
-class Candidate(BaseModel):
-    """Produced by the KG agent. One paper for the Reader, ranked."""
-    corpus_id: str                     # S2ORC corpus id, no "s2:" prefix
-    title: str
-    sq_ids: list[str]                  # first entry is the primary sub-question
-    score: float                       # reciprocal rank fusion over all sub-question lists
-    paths: list[str] = Field(default_factory=list)   # "paper_ft", "cites<-s2:123", "s2_search", ...
-    passages: list[CandidatePassage] = Field(default_factory=list)  # abstract passage first, if any
-
 
 
 # ---------------------------------------------------------------------------

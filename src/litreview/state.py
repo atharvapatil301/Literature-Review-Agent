@@ -40,8 +40,7 @@ class PipelineState(TypedDict, total=False):
     query: str
     budget_used: Annotated[dict, add_budget]  # {"tokens": int, "tool_calls": int}
     sub_questions: list[SubQuestion]          # by Planner
-    candidates: list[CandidatePaper]          # by Search agent
-    ranked_candidates: list[CandidatePaper]   # by Graph agent (KG only); the Reader reads these
+    candidates: list[CandidatePaper]          # by KG agent (both conditions), ranked; the Reader reads these
     read_papers: list[RankedPaper]            # by Reader: deduplicated, re-ranked to the query
     evidence: list[EvidenceSpan]              # by Reader
     draft: Optional[Draft]                    # by Writer (latest)
@@ -78,8 +77,8 @@ class ReaderState(TypedDict, total=False):
     sub_questions: list[SubQuestion]
     candidates: list[CandidatePaper]
     # --- internal ---
-    papers: dict[str, CandidatePaper]     # corpus_id -> paper, after deduplication
-    paper_sqs: dict[str, list[str]]       # corpus_id -> every sq_id it was retrieved for
+    papers: dict[str, CandidatePaper]     # corpus_id -> paper
+    paper_sqs: dict[str, list[str]]       # corpus_id -> every sq_id it was found for
     passages: dict[str, list[Passage]]    # sq_id -> evidence kept so far, best first
     pending: list[str]                    # sq_ids still to retrieve for
     rewrites: dict[str, list[str]]        # sq_id -> extra queries for the stronger search

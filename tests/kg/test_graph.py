@@ -22,7 +22,7 @@ from litreview.kg.graph import (
     route_after_parse,
 )
 from litreview.kg.prompts import GradeResult, ParsedItem, ParsedQuery
-from litreview.schemas import Candidate, CandidatePassage, SubQuestion, Usage
+from litreview.schemas import CandidatePaper, PaperSection, SubQuestion, Usage
 
 
 class FakeLLM:
@@ -49,11 +49,11 @@ class FakeLLM:
 
 
 class FakeKG:
-    def __init__(self, *, papers=(), entities=(), edges=None, chunks=()):
+    def __init__(self, *, papers=(), entities=(), edges=None, text=None):
         self.papers = papers
         self.entities = entities
         self.edges = edges or {}
-        self.chunks = chunks
+        self.text = text or {}  # work_id -> [{heading, text, start, end}]
         self.calls = []
 
     def paper_seeds(self, keywords, k):
@@ -68,9 +68,9 @@ class FakeKG:
         self.calls.append((edge_type, tuple(seed_ids)))
         return list(self.edges.get(edge_type, ()))
 
-    def passages(self, paper_ids, keywords, limit_per_paper):
-        self.calls.append(("passages", tuple(paper_ids)))
-        return [chunk for chunk in self.chunks if chunk["work_id"] in paper_ids]
+    def sections(self, paper_ids):
+        self.calls.append(("sections", tuple(paper_ids)))
+        return {wid: self.text[wid] for wid in paper_ids if wid in self.text}
 
 
 def paper(work_id, score):
@@ -141,25 +141,44 @@ def test_search_expands_from_merged_seed_scores():
     expansions = kg.calls[2:-1]
     assert {edge for edge, _ in expansions} == {"cites", "cited_by", "coupled", "concept"}
     assert all(set(seeds) == {first, second} and len(seeds) == 2 for _, seeds in expansions)
-    assert kg.calls[-1] == ("passages", (second, first))
+    assert kg.calls[-1] == ("sections", (second, first))  # KG papers only, one query
     assert update["tool_calls"] == len(kg.calls) == 7
 
 
-def test_search_breaks_top_k_ties_before_fetching_passages():
+def test_search_breaks_top_k_ties_before_fetching_sections():
     kg = FakeKG(
         papers=[paper("s2:2", 4.0)],
         entities=[dict(paper("s2:1", 1.0), via=["e:recall"])],
-        chunks=[{"work_id": "s2:1", "section": "Methods", "text": "Chunk", "start": 20, "end": 25, "score": 2.0}],
+        text={"s2:1": [{"heading": "Abstract", "text": "Summary.", "start": 0, "end": 8},
+                       {"heading": "Methods", "text": "Chunk", "start": 10, "end": 15}],
+              "s2:2": [{"heading": "Abstract", "text": "Other.", "start": 0, "end": 6}]},
     )
 
     hits = kg_search_node(parsed_state("Recall"), kg, top_k=1)["kg_hits"]["SQ1"]
 
     assert [hit["work_id"] for hit in hits] == ["s2:1"]
-    assert kg.calls[-1] == ("passages", ("s2:1",))
-    assert hits[0]["passages"] == [
-        CandidatePassage(section="abstract", text="Summary.", offsets=(0, 8)),
-        CandidatePassage(section="Methods", text="Chunk", offsets=(20, 25)),
+    assert kg.calls[-1] == ("sections", ("s2:1",))  # only papers that made the top-k
+    assert hits[0]["abstract"] == "Summary."
+    assert hits[0]["sections"] == [
+        PaperSection(heading="Abstract", text="Summary.", start=0, end=8),
+        PaperSection(heading="Methods", text="Chunk", start=10, end=15),
     ]
+
+
+def test_sections_fetched_once_for_all_sub_questions():
+    questions = [SubQuestion(sq_id="SQ1", text="A?"), SubQuestion(sq_id="SQ2", text="B?")]
+    state = {"sub_questions": questions, "parsed": {
+        "SQ1": ParsedItem(sq_id="SQ1", keywords="a"), "SQ2": ParsedItem(sq_id="SQ2", keywords="b")}}
+    kg = FakeKG(papers=[paper("s2:1", 2.0), paper("s2:2", 1.0)],
+                text={"s2:1": [{"heading": "Intro", "text": "One.", "start": 0, "end": 4}]})
+
+    update = kg_search_node(state, kg, top_k=5)
+
+    assert [c for c in kg.calls if c[0] == "sections"] == [("sections", ("s2:1", "s2:2"))]
+    for sq in ("SQ1", "SQ2"):
+        by_id = {h["work_id"]: h for h in update["kg_hits"][sq]}
+        assert by_id["s2:1"]["sections"][0].text == "One."
+        assert by_id["s2:2"]["sections"] == []      # no chunks in the KG: abstract only
 
 
 def test_search_without_seeds_skips_followup_queries():
@@ -216,7 +235,7 @@ def kg_hit(work_id, *, is_paper=True):
         "is_paper": is_paper,
         "kg_score": 1.0,
         "paths": ["paper_ft"],
-        "passages": [],
+        "sections": [],
     }
 
 
@@ -297,7 +316,7 @@ _MISSING = object()
         (["SQ2"], ["kw2"]),
     ],
 )
-def test_api_search_targets_only_intended_sqs_and_builds_passages(low_sqs, expected_queries):
+def test_api_search_targets_only_intended_sqs(low_sqs, expected_queries):
     s2 = FakeS2({
         "kw1": [s2_hit("101", "Abs 1.")],
         "kw2": [s2_hit("202", "Abs 2."), s2_hit("201", None)],
@@ -320,8 +339,8 @@ def test_api_search_targets_only_intended_sqs_and_builds_passages(low_sqs, expec
         hits = update["api_hits"]["SQ2"]
         assert [h["corpus_id"] for h in hits] == ["202", "201"]
         assert hits[0]["paths"] == ["s2_search"]
-        assert hits[0]["passages"] == [CandidatePassage(section="abstract", text="Abs 2.", offsets=(0, 6))]
-        assert hits[1]["passages"] == []
+        assert hits[0]["abstract"] == "Abs 2." and hits[1]["abstract"] is None
+        assert hits[0]["sections"] == [] == hits[1]["sections"]  # Semantic Scholar: abstract only
     else:
         assert "SQ2" not in update["api_hits"]
 
@@ -368,7 +387,7 @@ def test_enrich_resolves_batch_title_and_arxiv_and_drops_unresolved(caplog):
     kept = update["kg_hits"]["SQ1"]
     assert [h["corpus_id"] for h in kept] == ["501", "502", "503"]
     assert kept[0]["paths"] == ["cites<-s2:1"]
-    assert kept[1]["passages"] == [CandidatePassage(section="abstract", text="Fetched from arXiv.", offsets=(0, 19))]
+    assert kept[1]["abstract"] == "Fetched from arXiv."
     assert update["tool_calls"] == 2 + 1 + 3 + 1
     assert any("2" in rec.message for rec in caplog.records)
 
@@ -384,24 +403,24 @@ def test_enrich_caps_title_lookups_at_max():
 
 
 def test_format_rrf_merges_dedupes_and_sorts():
-    abs_p = CandidatePassage(section="abstract", text="Abs 20.", offsets=(0, 7))
-    chunk_p = CandidatePassage(section="Methods", text="Chunk 20.", offsets=(10, 20))
+    sec20 = [PaperSection(heading="Abstract", text="KG abs 20.", start=0, end=10),
+             PaperSection(heading="Methods", text="Chunk 20.", start=12, end=21)]
 
     update = format_node({
         "sub_questions": [SubQuestion(sq_id="SQ1", text="Q1?"), SubQuestion(sq_id="SQ2", text="Q2?")],
         "kg_hits": {
             "SQ1": [
-                {**kg_hit("s2:10"), "paths": ["paper_ft"], "passages": [CandidatePassage(section="abstract", text="Abs 10.", offsets=(0, 7))]},
-                {**kg_hit("s2:20"), "paths": ["cites<-s2:1"], "passages": [chunk_p]},
+                {**kg_hit("s2:10"), "paths": ["paper_ft"]},
+                {**kg_hit("s2:20"), "abstract": "KG abs 20.", "paths": ["cites<-s2:1"], "sections": sec20},
             ],
             "SQ2": [
-                {**kg_hit("s2:20"), "paths": ["paper_ft"], "passages": [chunk_p]},
+                {**kg_hit("s2:20"), "abstract": "KG abs 20.", "paths": ["paper_ft"], "sections": sec20},
             ],
         },
         "api_hits": {
             "SQ2": [
-                {**s2_hit("20", "Abs 20."), "paths": ["s2_search"], "passages": [abs_p]},
-                {**s2_hit("05", "Abs 05."), "paths": ["s2_search"], "passages": [CandidatePassage(section="abstract", text="Abs 05.", offsets=(0, 7))]},
+                {**s2_hit("20", "S2 abs 20."), "paths": ["s2_search"], "sections": []},
+                {**s2_hit("05", "Abs 05."), "paths": ["s2_search"], "sections": []},
             ],
         },
     })
@@ -409,10 +428,14 @@ def test_format_rrf_merges_dedupes_and_sorts():
     cands = update["candidates"]
     assert [c.corpus_id for c in cands] == ["20", "10", "05"]
     c20 = cands[0]
+    assert isinstance(c20, CandidatePaper)
     assert c20.score == pytest.approx(1 / (RRF_K + 2) + 2 / (RRF_K + 1))
     assert c20.sq_ids == ["SQ2", "SQ1"]
     assert c20.paths == ["cites<-s2:1", "paper_ft", "s2_search"]
-    assert c20.passages == [abs_p, chunk_p]
+    assert c20.sections == sec20                 # full text from the KG copy
+    assert c20.abstract == "KG abs 20."          # first non-empty abstract
+    c05 = cands[2]
+    assert c05.abstract == "Abs 05." and c05.sections == []   # API-only paper: abstract only
 
 
 def test_format_tie_breaks_by_corpus_id():
@@ -435,7 +458,9 @@ def test_end_to_end_kg_covered_and_dropped_hit_paths():
         (GradeResult(relevant=["P1", "P2"]), 8, 2),   # SQ1 covered (2 >= min_relevant=2); P3 dropped
         (GradeResult(relevant=[]), 6, 1),             # SQ2 low -> triggers API search
     )
-    kg = FakeKG(papers=[paper("s2:1", 3.0), paper("s2:2", 2.0), paper("s2:3", 1.0)])
+    kg = FakeKG(papers=[paper("s2:1", 3.0), paper("s2:2", 2.0), paper("s2:3", 1.0)],
+                text={f"s2:{i}": [{"heading": "Intro", "text": f"Body {i}.", "start": 0, "end": 7}]
+                      for i in (1, 2, 3)})
     s2 = FakeS2({"kw2": [s2_hit("3", "From S2.")]})
     arxiv = FakeArxiv()
 
@@ -445,8 +470,10 @@ def test_end_to_end_kg_covered_and_dropped_hit_paths():
     assert set(out) == {"candidates", "budget_used"}
     assert s2.calls == [("kw2", 3)]
     by_id = {c.corpus_id: c for c in out["candidates"]}
-    assert isinstance(by_id["1"], Candidate)
+    assert isinstance(by_id["1"], CandidatePaper)
+    assert by_id["1"].sections[0].text == "Body 1."
     assert by_id["3"].paths == ["s2_search"]  # dropped KG path for SQ1 does not leak in
+    assert by_id["3"].sections == []          # only the S2 copy survived: abstract only
     assert out["budget_used"]["tokens"] == 10 + 5 + 8 + 2 + 6 + 1
     assert out["budget_used"]["tool_calls"] > 1
     assert PARSE_INSTRUCTIONS and GRADE_INSTRUCTIONS

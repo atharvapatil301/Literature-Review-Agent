@@ -7,7 +7,7 @@ from typing import Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from ..schemas import Candidate, CandidatePassage, SubQuestion, Usage
+from ..schemas import CandidatePaper, PaperSection, SubQuestion, Usage
 from ..state import PipelineState
 from .prompts import (
     GRADE_INSTRUCTIONS,
@@ -27,7 +27,6 @@ EXPAND_LIMIT = 50
 MAX_DF = 500
 COUPLED_NORM = 5
 EXPAND_DECAY = 0.5
-MAX_PASSAGES = 3
 GRADE_ABSTRACT_CHARS = 600
 MAX_TITLE_LOOKUPS = 20
 RRF_K = 60
@@ -45,7 +44,7 @@ class KGState(TypedDict, total=False):
     kg_hits: dict[str, list[dict]]
     low_sqs: list[str]
     api_hits: dict[str, list[dict]]
-    candidates: list[Candidate]
+    candidates: list[CandidatePaper]
     usage: Usage
     tool_calls: int
 
@@ -104,10 +103,7 @@ def _hit(row: dict, is_paper: bool, score: float, paths: list[str]) -> dict:
         "is_paper": is_paper,
         "kg_score": score,
         "paths": paths,
-        "passages": (
-            [CandidatePassage(section="abstract", text=abstract, offsets=(0, len(abstract)))]
-            if abstract else []
-        ),
+        "sections": [],  # full text, filled by kg_search_node for KG papers
     }
 
 
@@ -153,14 +149,6 @@ def _search(item: ParsedItem, kg, top_k: int) -> tuple[list[dict], int]:
             hit["paths"].append(f"{edge}<-{row['seed']}")
 
     ranked = sorted(hits.values(), key=lambda hit: (-hit["kg_score"], hit["work_id"]))[:top_k]
-    paper_ids = [hit["work_id"] for hit in ranked if hit["is_paper"]]
-    if keywords and paper_ids:
-        chunks = kg.passages(paper_ids, keywords, MAX_PASSAGES)
-        calls += 1
-        for chunk in chunks:
-            hits[chunk["work_id"]]["passages"].append(CandidatePassage(
-                section=chunk["section"], text=chunk["text"], offsets=(chunk["start"], chunk["end"]),
-            ))
     return ranked, calls
 
 
@@ -170,6 +158,18 @@ def kg_search_node(state: KGState, kg, *, top_k: int) -> KGState:
     for sq_id, item in state["parsed"].items():
         hits_by_sq[sq_id], used = _search(item, kg, top_k)
         calls += used
+
+    # Full text for every KG paper in any top-k list, in one query: the Reader
+    # chunks and searches it itself. ExternalWorks have no text in the KG.
+    paper_ids = list(dict.fromkeys(
+        hit["work_id"] for hits in hits_by_sq.values() for hit in hits if hit["is_paper"]))
+    if paper_ids:
+        text = kg.sections(paper_ids)
+        calls += 1
+        for hits in hits_by_sq.values():
+            for hit in hits:
+                if hit["is_paper"]:
+                    hit["sections"] = [PaperSection(**sec) for sec in text.get(hit["work_id"], [])]
     return {"kg_hits": hits_by_sq, "tool_calls": calls}
 
 
@@ -216,18 +216,10 @@ def api_search_node(state: KGState, s2, *, top_k: int = 20) -> KGState:
         item = parsed[sq_id]
         raw_hits = s2.search(item.keywords, limit=top_k)
         calls += 1
-        adapted = []
-        for hit in raw_hits:
-            abstract = hit.get("abstract")
-            adapted.append({
-                **hit,
-                "paths": list(hit.get("paths") or hit.get("via") or ["s2_search"]),
-                "passages": (
-                    [CandidatePassage(section="abstract", text=abstract, offsets=(0, len(abstract)))]
-                    if abstract else []
-                ),
-            })
-        api_hits[sq_id] = adapted
+        api_hits[sq_id] = [
+            {**hit, "paths": list(hit.get("paths") or hit.get("via") or ["s2_search"]), "sections": []}
+            for hit in raw_hits
+        ]
 
     return {"api_hits": api_hits, "tool_calls": calls}
 
@@ -265,10 +257,7 @@ def _batch_id_for(hit: dict) -> str | None:
 
 
 def _with_abstract(hit: dict, abstract: str) -> dict:
-    passages = list(hit.get("passages") or [])
-    if not any(p.section == "abstract" for p in passages):
-        passages.insert(0, CandidatePassage(section="abstract", text=abstract, offsets=(0, len(abstract))))
-    return {**hit, "abstract": abstract, "passages": passages}
+    return {**hit, "abstract": abstract}
 
 
 def enrich_node(state: KGState, s2, arxiv) -> KGState:
@@ -385,38 +374,39 @@ def format_node(state: KGState) -> KGState:
                 entry = merged.setdefault(cid, {
                     "corpus_id": cid,
                     "title": hit.get("title") or "",
+                    "abstract": None,
                     "score": 0.0,
                     "sq_ranks": {},
                     "paths": [],
-                    "passages": [],
-                    "_seen_passages": set(),
+                    "sections": [],
                 })
                 entry["score"] += 1.0 / (RRF_K + rank)
                 if not entry["title"] and hit.get("title"):
                     entry["title"] = hit["title"]
+                # The same paper can arrive from the KG (with full text) and from
+                # Semantic Scholar (abstract only): keep the first non-empty value.
+                if not entry["abstract"] and hit.get("abstract"):
+                    entry["abstract"] = hit["abstract"]
+                if not entry["sections"] and hit.get("sections"):
+                    entry["sections"] = list(hit["sections"])
                 prev_rank = entry["sq_ranks"].get(sq_id)
                 if prev_rank is None or rank < prev_rank:
                     entry["sq_ranks"][sq_id] = rank
                 for path in hit.get("paths") or ():
                     if path not in entry["paths"]:
                         entry["paths"].append(path)
-                for p in hit.get("passages") or ():
-                    key = (p.section, p.offsets)
-                    if key not in entry["_seen_passages"]:
-                        entry["_seen_passages"].add(key)
-                        entry["passages"].append(p)
 
     candidates = []
     for entry in merged.values():
         sq_ids = sorted(entry["sq_ranks"], key=lambda sid: (entry["sq_ranks"][sid], sid))
-        passages = sorted(entry["passages"], key=lambda p: 0 if p.section == "abstract" else 1)
-        candidates.append(Candidate(
+        candidates.append(CandidatePaper(
             corpus_id=entry["corpus_id"],
             title=entry["title"],
+            abstract=entry["abstract"],
             sq_ids=sq_ids,
             score=entry["score"],
             paths=entry["paths"],
-            passages=passages,
+            sections=entry["sections"],
         ))
     candidates.sort(key=lambda c: (-c.score, c.corpus_id))
     return {"candidates": candidates}

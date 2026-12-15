@@ -19,7 +19,7 @@ def run(llm=None, sub_questions=SUB_QUESTIONS, **kw):
 def test_pipeline_without_llm():
     out = run()
     dedup = out["trace"][0]
-    assert dedup["duplicates_removed"] == 1 and dedup["papers"] == 3
+    assert dedup["duplicates_removed"] == 0 and dedup["papers"] == 3   # KG agent already merged them
     assert {p.corpus_id for p in out["ranked_papers"]} == {"1001", "1002", "1003"}
     assert [p.rank for p in out["ranked_papers"]] == [1, 2, 3]
     assert out["ranked_papers"][-1].corpus_id == "1003"          # the cooking paper sinks
@@ -107,7 +107,7 @@ def test_unparseable_judge_keeps_everything():
 def test_pipeline_node_writes_shared_keys():
     node = make_reader_node(build_reader_graph(None, retriever()))
     update = node({"query_id": "q1", "query": QUERY, "sub_questions": SUB_QUESTIONS,
-                   "ranked_candidates": make_candidates()})
+                   "candidates": make_candidates()})
     assert set(update) == {"evidence", "read_papers", "budget_used"}
     assert update["budget_used"] == {"tokens": 0, "tool_calls": 4}
     assert len(update["read_papers"]) == 3

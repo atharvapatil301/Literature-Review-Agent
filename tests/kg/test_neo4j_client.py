@@ -11,7 +11,7 @@ from litreview.kg.neo4j_client import (
     ENTITY_SEEDS_Q,
     EXPAND_QUERIES,
     PAPER_SEEDS_Q,
-    PASSAGES_Q,
+    SECTIONS_Q,
     Neo4jKG,
     escape_lucene,
 )
@@ -84,7 +84,7 @@ def test_cypher_constants_invariants():
     queries = {
         "paper_seeds": PAPER_SEEDS_Q,
         "entity_seeds": ENTITY_SEEDS_Q,
-        "passages": PASSAGES_Q,
+        "sections": SECTIONS_Q,
         **EXPAND_QUERIES,
     }
     for name, q in queries.items():
@@ -94,8 +94,8 @@ def test_cypher_constants_invariants():
         assert re.search(r"\bLIMIT\b|\blimit\s*:", q, re.I), f"{name}: missing LIMIT"
         assert not re.search(r"\blog2\s*\(", q, re.I), f"{name}: Cypher has no log2()"
 
-    for name, q in EXPAND_QUERIES.items():
-        assert re.search(r":Work:Paper\s*\{[^}]*work_id\b", q), f"{name}: must lookup seed via :Work:Paper"
+    for name, q in {**EXPAND_QUERIES, "sections": SECTIONS_Q}.items():
+        assert re.search(r":Work:Paper\s*\{[^}]*work_id\b", q), f"{name}: must look up by id via :Work:Paper"
 
 
 def test_empty_inputs_skip_queries():
@@ -106,8 +106,7 @@ def test_empty_inputs_skip_queries():
     assert kg.entity_seeds([], 500, 10) == []
     assert kg.entity_seeds(["", "  "], 500, 10) == []
     assert kg.expand([], "cites", 50) == []
-    assert kg.passages([], "rag", 3) == []
-    assert kg.passages(["s2:1"], "   ", 3) == []
+    assert kg.sections([]) == {}
     assert driver.calls == []
 
 
@@ -139,24 +138,35 @@ def test_read_only_routing_escaped_params_and_plain_dicts():
     assert len(driver.calls) == 3
 
 
-def test_passages_caps_per_paper_and_section_fallback():
+def test_sections_rebuilds_text_and_offsets_from_chunks():
+    # Cleaned text of s2:1 (sections joined by two spaces, as kg_builder does):
+    #   "Abs one.  First chunk. Second chunk.  Tail."
+    #    0       8 10         22 23          36 38   43
+    body = "Abs one.  First chunk. Second chunk.  Tail."
     driver = FakeDriver(rows=[
-        {"work_id": "s2:1", "text": "c1", "start": 10, "end": 20, "heading": "", "section_type": "method", "score": 9.0},
-        {"work_id": "s2:1", "text": "c2", "start": 30, "end": 40, "heading": "Experiments", "section_type": "experiment", "score": 7.0},
-        {"work_id": "s2:1", "text": "c3", "start": 50, "end": 60, "heading": "More", "section_type": "experiment", "score": 5.0},
-        {"work_id": "s2:1", "text": "c4", "start": 70, "end": 80, "heading": "Tail", "section_type": "conclusion", "score": 3.0},
-        {"work_id": "s2:2", "text": "other", "start": 0, "end": 5, "heading": None, "section_type": "introduction", "score": 4.0},
+        {"work_id": "s2:1", "section_id": "s2:1#s0", "heading": "Abstract", "section_type": "abstract",
+         "text": "Abs one.", "start": 0, "end": 8},
+        {"work_id": "s2:1", "section_id": "s2:1#s1", "heading": "", "section_type": "method",
+         "text": "First chunk.", "start": 10, "end": 22},
+        {"work_id": "s2:1", "section_id": "s2:1#s1", "heading": "", "section_type": "method",
+         "text": "Second chunk.", "start": 23, "end": 36},
+        {"work_id": "s2:1", "section_id": "s2:1#s2", "heading": "Conclusion", "section_type": "conclusion",
+         "text": "Tail.", "start": 38, "end": 43},
+        {"work_id": "s2:2", "section_id": "s2:2#s0", "heading": None, "section_type": None,
+         "text": "Other.", "start": 0, "end": 6},
     ])
     kg = Neo4jKG(driver)
 
-    rows = kg.passages(["s2:1", "s2:2"], "rag", limit_per_paper=2)
+    out = kg.sections(["s2:1", "s2:2", "s2:1"])
 
-    p1 = [r for r in rows if r["work_id"] == "s2:1"]
-    p2 = [r for r in rows if r["work_id"] == "s2:2"]
-    assert [r["text"] for r in p1] == ["c1", "c2"]
-    assert [r["section"] for r in p1] == ["method", "Experiments"]
-    assert len(p2) == 1 and p2[0]["section"] == "introduction"
-    assert driver.calls[0]["parameters_"]["ft_limit"] >= 200
+    assert driver.calls[0]["parameters_"]["ids"] == ["s2:1", "s2:2"]   # deduplicated
+    assert driver.calls[0]["routing_"] == "r"
+    secs = out["s2:1"]
+    assert [s["heading"] for s in secs] == ["Abstract", "method", "Conclusion"]  # section_type fallback
+    for s in secs:
+        assert body[s["start"]:s["end"]] == s["text"]                 # offsets exact
+    assert secs[1]["text"] == "First chunk. Second chunk."            # gap filled with a space
+    assert out["s2:2"][0]["heading"] == "Section"
 
 
 def test_connect_lazy_import_and_closes_on_verify_failure(monkeypatch):
