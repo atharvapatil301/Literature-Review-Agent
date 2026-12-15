@@ -12,6 +12,7 @@
     src/litreview/
         schemas.py     shared data contracts (change only via a reviewed PR)
         state.py       shared LangGraph pipeline state (proposal)
+        planner/       Planner agent: splits the query into at most 3 sub-questions
         writer/        Writer agent
         checker/       Citation checker (see src/litreview/checker/README.md)
         reader/        Reader agent (see src/litreview/reader/README.md)
@@ -21,6 +22,7 @@
         checker/
         reader/
         kg/
+        planner/
     kg_builder/        offline S2ORC -> Neo4j graph builder; separate uv project
                        (Python 3.12, CUDA GPU), see kg_builder/README.md
 
