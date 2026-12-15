@@ -115,6 +115,39 @@ def test_partial_parse_preserves_valid_item():
     }
 
 
+def test_parse_warns_once_on_unknown_sq_ids_and_still_falls_back(caplog):
+    questions = [
+        SubQuestion(sq_id="SQ1", text="Which datasets measure recall?"),
+        SubQuestion(sq_id="SQ2", text="Which metrics measure precision?"),
+    ]
+    known = ParsedItem(sq_id="SQ1", keywords="recall benchmarks", entities=["Recall"])
+    unknown = ParsedItem(sq_id="SQ9", keywords="stray search")
+    llm = FakeLLM((ParsedQuery(items=[known, unknown]), 7, 2))
+    state = {"query": "Retrieval evaluation", "sub_questions": questions}
+
+    with caplog.at_level(logging.WARNING, logger="litreview.kg.graph"):
+        update = parse_node(state, llm)
+
+        warnings = [rec for rec in caplog.records if rec.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "SQ9" in warnings[0].getMessage()
+        assert update["parsed"] == {
+            "SQ1": known,
+            "SQ2": ParsedItem(sq_id="SQ2", keywords=questions[1].text, entities=[]),
+        }
+
+        matched = FakeLLM((ParsedQuery(items=[
+            known, ParsedItem(sq_id="SQ2", keywords="precision metrics"),
+        ]), 5, 1))
+        parse_node(state, matched)
+        assert len([rec for rec in caplog.records if rec.levelno == logging.WARNING]) == 1
+
+        # An unparseable reply takes the retry path; its mismatch is already reported there.
+        unparsed = FakeLLM((None, 3, 1), (None, 2, 1))
+        parse_node(state, unparsed)
+        assert len([rec for rec in caplog.records if rec.levelno == logging.WARNING]) == 1
+
+
 def test_search_expands_from_merged_seed_scores():
     first, second, external = "s2:1", "s2:2", "doi:10.1000/example"
     kg = FakeKG(
@@ -250,6 +283,17 @@ def s2_hit(corpus_id, abstract="S2 abstract."):
         "is_paper": True,
         "via": ["s2_search"],
         "score": None,
+    }
+
+
+def hit_titled(work_id, title, *, abstract=None, sections=None, paths=("paper_ft",)):
+    """A KG-shaped hit whose title is chosen, so two corpus ids can share one title."""
+    return {
+        **kg_hit(work_id),
+        "title": title,
+        "abstract": abstract,
+        "paths": list(paths),
+        "sections": list(sections or []),
     }
 
 
@@ -446,6 +490,68 @@ def test_format_tie_breaks_by_corpus_id():
     })["candidates"]
 
     assert [c.corpus_id for c in cands] == ["05", "10"]
+
+
+def test_format_collapses_same_title_into_one_evidence_complete_candidate():
+    shared = "Hallucination Mitigation in Language Models"
+    sections = [PaperSection(heading="Methods", text="Chunk.", start=0, end=6)]
+    # The same work under two corpus ids: the SQ1 copy ranks first (the higher score),
+    # the published copy found for SQ2 carries the abstract and the full text.
+    retained = hit_titled("s2:1", shared)
+    published = hit_titled(
+        "s2:2", shared, abstract="Published abstract.", sections=sections,
+        paths=("s2_search", "paper_ft"),
+    )
+    top = hit_titled("s2:50", "A Top Work")
+    low = hit_titled("s2:60", "A Low Work")
+
+    cands = format_node({
+        "sub_questions": [SubQuestion(sq_id=sid, text=f"{sid}?") for sid in ("SQ1", "SQ2", "SQ3")],
+        "kg_hits": {"SQ1": [retained, top], "SQ2": [top, published], "SQ3": [top, low]},
+    })["candidates"]
+
+    assert [c.corpus_id for c in cands] == ["50", "1", "60"]   # -score, then corpus id
+    merged = cands[1]
+    higher = 1 / (RRF_K + 1)
+    assert merged.score == pytest.approx(higher)
+    assert merged.score != pytest.approx(higher + 1 / (RRF_K + 2))   # max, not sum
+    assert merged.sq_ids == ["SQ1", "SQ2"]                          # retained copy's id first
+    assert merged.paths == ["paper_ft", "s2_search"]                # union, no repeats
+    assert merged.abstract == "Published abstract."                 # first non-empty
+    assert merged.sections == sections
+
+
+def test_format_collapses_titles_differing_only_by_case_and_punctuation():
+    cands = format_node({
+        "sub_questions": [SubQuestion(sq_id="SQ1", text="Q1?")],
+        "kg_hits": {"SQ1": [
+            hit_titled("s2:1", "Sharing a Title: A Study"),
+            hit_titled("s2:2", "sharing  a title - a study"),
+        ]},
+    })["candidates"]
+
+    assert [c.corpus_id for c in cands] == ["1"]
+    assert cands[0].score == pytest.approx(1 / (RRF_K + 1))
+
+
+def test_format_keeps_different_titles_apart():
+    cands = format_node({
+        "sub_questions": [SubQuestion(sq_id="SQ1", text="Q1?")],
+        "kg_hits": {"SQ1": [
+            hit_titled("s2:1", "Mitigation via Verification"),
+            hit_titled("s2:2", "Mitigation via Fine-tuning"),
+        ]},
+    })["candidates"]
+
+    assert [c.corpus_id for c in cands] == ["1", "2"]
+
+    # Two untitled candidates share no key to match on, so neither is absorbed.
+    untitled = format_node({
+        "sub_questions": [SubQuestion(sq_id="SQ1", text="Q1?")],
+        "kg_hits": {"SQ1": [hit_titled("s2:1", ""), hit_titled("s2:2", "")]},
+    })["candidates"]
+
+    assert [c.corpus_id for c in untitled] == ["1", "2"]
 
 
 def test_end_to_end_kg_covered_and_dropped_hit_paths():

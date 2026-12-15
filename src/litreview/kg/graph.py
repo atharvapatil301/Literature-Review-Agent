@@ -79,6 +79,9 @@ def parse_node(state: KGState, llm) -> KGState:
         llm, ParsedQuery, PARSE_INSTRUCTIONS, build_parse_message(query, questions), usage,
     )
     items = {item.sq_id: item for item in parsed.items} if parsed is not None else {}
+    unmatched = sorted(set(items) - {sq.sq_id for sq in questions})
+    if parsed is not None and unmatched:
+        log.warning("KG parse returned unknown sq_ids %s; using sub-question text for the rest", unmatched)
 
     return {
         "sub_questions": questions,
@@ -234,6 +237,40 @@ def route_after_grade(state: KGState) -> str:
 
 def _norm_title(title: str) -> str:
     return _SPACES.sub(" ", _NON_ALNUM.sub("", title.lower())).strip()
+
+
+def _merge_copy(retained: CandidatePaper, other: CandidatePaper) -> CandidatePaper:
+    """Fold `other` into `retained`: same work, so keep the better score and both copies' evidence."""
+    return retained.model_copy(update={
+        "score": max(retained.score, other.score),
+        "sq_ids": retained.sq_ids + [sq for sq in other.sq_ids if sq not in retained.sq_ids],
+        "paths": retained.paths + [path for path in other.paths if path not in retained.paths],
+        "abstract": retained.abstract or other.abstract,
+        "sections": retained.sections or other.sections,
+    })
+
+
+def _collapse_same_title(candidates: list[CandidatePaper]) -> list[CandidatePaper]:
+    """One candidate per work: a preprint and its published version share a title but not an id.
+
+    Both scores fuse the ranks of the same work, so they are maxed rather than added.
+    Sorting first makes the higher score — then the smaller corpus id — the retained copy.
+    """
+    by_title: dict[str, int] = {}
+    collapsed: list[CandidatePaper] = []
+    for cand in sorted(candidates, key=lambda c: (-c.score, c.corpus_id)):
+        key = _norm_title(cand.title)
+        if not key:
+            # An untitled candidate cannot be matched to another work.
+            collapsed.append(cand)
+            continue
+        index = by_title.get(key)
+        if index is None:
+            by_title[key] = len(collapsed)
+            collapsed.append(cand)
+        else:
+            collapsed[index] = _merge_copy(collapsed[index], cand)
+    return collapsed
 
 
 def _strip_arxiv(arxiv_id: str | None) -> str | None:
@@ -408,7 +445,7 @@ def format_node(state: KGState) -> KGState:
             paths=entry["paths"],
             sections=entry["sections"],
         ))
-    candidates.sort(key=lambda c: (-c.score, c.corpus_id))
+    candidates = _collapse_same_title(candidates)
     return {"candidates": candidates}
 
 
