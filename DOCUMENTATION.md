@@ -380,12 +380,12 @@ parse --use_kg--> kg_search -> grade --all covered--> enrich -> format
   \--use_kg=False-----------------------------------> api_search
 ```
 
-1. **parse:** one LLM call turns each sub-question into search keywords and entity names (falls back to the whole query as `SQ0` when there are no sub-questions).
+1. **parse:** one LLM call turns each sub-question into search keywords and entity names (falls back to the whole query as `SQ0` when there are no sub-questions). A reply whose `sq_id`s do not match the supplied sub-questions logs a warning naming them; the missing ones keep their own text as keywords.
 2. **kg_search** (KG condition): seeds from `paper_ft` and `entity_ft`, one hop over `cites`, `cited_by`, `coupled` and `concept`, a fused score, the top `top_k` papers, then one `sections` query for the full text of every KG paper in any top-k list (rebuilt from its chunks, offsets exact).
-3. **grade** (KG condition): one LLM call per sub-question keeps the relevant hits. A sub-question with fewer than `min_relevant` relevant papers is *low*.
+3. **grade** (KG condition): one LLM call per sub-question keeps the relevant hits. The paper must study the same kind of system, domain or population as the sub-question, not merely share its topic. A sub-question with fewer than `min_relevant` relevant papers is *low*.
 4. **api_search:** Semantic Scholar search for each low sub-question (every sub-question in the non-KG condition).
 5. **enrich:** resolves cited works outside the graph through Semantic Scholar (by DOI, arXiv id or exact title) and fills missing abstracts from arXiv. Papers with no `corpus_id` are dropped and counted in the log.
-6. **format:** reciprocal rank fusion over every per-sub-question list, deduplicated by `corpus_id`, sorted by score, then `corpus_id`.
+6. **format:** reciprocal rank fusion over every per-sub-question list, deduplicated by `corpus_id`, then by normalised title (a preprint and its published version share a title but not an id; the copies merge, keeping the higher score with both sub-question lists and the first non-empty abstract/full text), sorted by score, then `corpus_id`.
 
 | | |
 |---|---|
@@ -626,6 +626,7 @@ pipeline = g.compile()
 | Date | Change |
 |---|---|
 | 2026-12-15 | Added the Planner (`src/litreview/planner/`): one structured-output LLM call that decomposes the query into at most 3 sub-questions (`SQ1`..`SQn`, IDs assigned in code), with no retry; an empty result falls back to `SQ0` downstream. The prompt requires each sub-question to name the query's subject, because the KG grader and the Reader read sub-questions without the query, and gives a comparison question one sub-question per compared item instead of an extra "compare A and B" one. Offline tests in `tests/planner/`; live check in `scripts/eval_planner.py` (before/after on the comparison and survey cases). Updated the contents, 3 and 6.4. |
+| 2026-12-15 | KG agent: relevance grading now requires the paper to study the same kind of system, domain or population as the sub-question (a live run had admitted vision-language papers for an LLM query); `format` merges candidates whose normalised titles match (preprint and published versions under different ids); `parse` warns when the reply's sub-question ids do not match, instead of falling back silently. Updated 6.3. |
 | 2026-12-14 | Merged the candidate models into one `CandidatePaper` per paper (`sq_ids`, `score`, `paths`, `abstract`, full-text `sections`); removed `Candidate`, `CandidatePassage` and `ranked_candidates`. The KG agent now fetches full text with one `sections` query instead of `chunk_ft` keyword passages; the Reader reads `candidates`. Updated 5.1, 5.2, 6.3, 6.4 and 7. |
 | 2026-12-13 | Added the KG agent (`src/litreview/kg/`): KG search, LLM coverage grading, Semantic Scholar/arXiv fallback and reciprocal rank fusion into `list[Candidate]`. Added `Candidate` and `CandidatePassage` to `schemas.py` and the `kg` extra. Documented it in 1, 2, 3, 5.1, 5.2, 6.3–6.5 and 7; the Search-agent takeover and the Reader handoff are still open. |
 | 2026-12-09 | Full 200k-paper graph built and imported; recorded its size, integrity checks and the builder fixes from the full run (6.3). |
