@@ -17,7 +17,7 @@ This document explains how the repository is organised, what everyone must know 
    - 6.1 [Writer agent](#61-writer-agent): done
    - 6.2 [Citation checker](#62-citation-checker): done (code and tests); judge validation on the hand-labelled set pending
    - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, full 200k-paper graph built and imported, KG agent implemented (offline tests; live end-to-end run pending)
-   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): Reader built (branch `reader-agent`); Planner unassigned; Search covered by the KG agent (pending sign-off)
+   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): Reader built (branch `reader-agent`); Planner built (`src/litreview/planner/`); Search covered by the KG agent (pending sign-off)
    - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
 7. [Open decisions](#7-open-decisions)
 8. [Change log](#8-change-log)
@@ -107,7 +107,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 │   ├── writer/               Writer agent (done)
 │   ├── checker/              Citation checker
 │   ├── kg/                   KG agent (retrieval with corrective API fallback); reads the graph kg_builder builds
-│   ├── planner/              to be added
+│   ├── planner/              Planner: decomposes the query into at most 3 sub-questions
 │   ├── search/               only if the KG agent does not take over search (see 1)
 │   ├── reader/               Reader agent (see src/litreview/reader/README.md)
 │   └── pipeline/             full graph + benchmark runner (to be added)
@@ -549,11 +549,11 @@ The proposal exposes `kg_upsert`, `kg_expand` and `kg_rank` over MCP; `extract_c
 
 ### 6.4 Planner, Search agent, Reader
 
-**Status: unassigned.** These need owners. The Writer depends directly on the Reader.
+**Status:** Planner built (`src/litreview/planner/`); Reader built (`src/litreview/reader/`); Search covered by the KG agent, pending sign-off (see 1). The Writer depends directly on the Reader.
 
 | Agent | Must produce | Notes |
 |---|---|---|
-| **Planner** | `sub_questions`: list of `SubQuestion` with IDs `SQ1`, `SQ2`, ... | no tools. **Decompose each query into at most 3 sub-questions** (the prompt must say so): the Reader retrieves and checks evidence per sub-question, so each extra one costs rerank calls and judge tokens. The Writer falls back to the whole query (`SQ0`) if this is empty |
+| **Planner** | `sub_questions`: list of `SubQuestion` with IDs `SQ1`, `SQ2`, ... | **Built** (`src/litreview/planner/`). No tools. **Decompose each query into at most 3 sub-questions** (the prompt must say so): the Reader retrieves and checks evidence per sub-question, so each extra one costs rerank calls and judge tokens. The Writer falls back to the whole query (`SQ0`) if this is empty |
 | **Search agent** | `candidates` | covered by the KG agent with `use_kg=False` (see 6.3), pending sign-off from the Planner and Reader owners |
 | **Reader** | `evidence`: list of `EvidenceSpan` | tool: `get_evidence`. **Must set `sq_id`** on every span (the sub-question it was retrieved for) and include the paper `title`, because the Writer has no tools to look anything up. **Built** on branch `reader-agent`: dedup, hybrid retrieval (Cloudflare embeddings + BM25, RRF, Cohere rerank), an LLM sufficiency loop, and paper re-ranking; eval in `scripts/eval_reader.py`. See `src/litreview/reader/README.md` |
 
@@ -625,6 +625,7 @@ pipeline = g.compile()
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | Added the Planner (`src/litreview/planner/`): one structured-output LLM call that decomposes the query into at most 3 sub-questions (`SQ1`..`SQn`, IDs assigned in code), with no retry; an empty result falls back to `SQ0` downstream. Offline tests in `tests/planner/`. Updated the contents, 3 and 6.4. |
 | 2026-12-14 | Merged the candidate models into one `CandidatePaper` per paper (`sq_ids`, `score`, `paths`, `abstract`, full-text `sections`); removed `Candidate`, `CandidatePassage` and `ranked_candidates`. The KG agent now fetches full text with one `sections` query instead of `chunk_ft` keyword passages; the Reader reads `candidates`. Updated 5.1, 5.2, 6.3, 6.4 and 7. |
 | 2026-12-13 | Added the KG agent (`src/litreview/kg/`): KG search, LLM coverage grading, Semantic Scholar/arXiv fallback and reciprocal rank fusion into `list[Candidate]`. Added `Candidate` and `CandidatePassage` to `schemas.py` and the `kg` extra. Documented it in 1, 2, 3, 5.1, 5.2, 6.3–6.5 and 7; the Search-agent takeover and the Reader handoff are still open. |
 | 2026-12-09 | Full 200k-paper graph built and imported; recorded its size, integrity checks and the builder fixes from the full run (6.3). |
