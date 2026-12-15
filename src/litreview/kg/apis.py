@@ -43,6 +43,15 @@ def _canonical_hit(record: dict, source: str) -> dict | None:
     }
 
 
+def _iso_date(record: dict) -> str | None:
+    """S2's publicationDate, or the year as 1 January; None when neither is known."""
+    published = record.get("publicationDate")
+    if published:
+        return str(published)[:10]
+    year = record.get("year")
+    return f"{year}-01-01" if year else None
+
+
 def _retry_after(response: httpx.Response) -> float | None:
     value = response.headers.get("Retry-After")
     if not value:
@@ -144,6 +153,28 @@ class S2Client(_BaseClient):
                 for p in payload
             )
         return results
+
+    def dates(self, ids: list[str]) -> dict[str, str | None]:
+        """Publication dates (ISO) for the ids S2 knows, keyed by corpus id.
+
+        Papers S2 does not return are absent from the dict; a returned paper with no
+        date maps to None. Used by the pipeline's date filter (roadmap 4.2).
+        """
+        out: dict[str, str | None] = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            response = self._request(
+                "POST",
+                f"{S2_BASE}/paper/batch",
+                params={"fields": "corpusId,year,publicationDate"},
+                json={"ids": chunk},
+            )
+            if response is None or response.status_code != 200:
+                continue
+            for record in response.json():
+                if record and record.get("corpusId") is not None:
+                    out[str(record["corpusId"])] = _iso_date(record)
+        return out
 
     def match_title(self, title: str) -> dict | None:
         response = self._request(
