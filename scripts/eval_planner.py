@@ -7,10 +7,11 @@ Needs LITREVIEW_MODEL (and its API key) in .env. Each run makes one LLM call
 per question (8 questions, about 200 tokens each).
 
 Prints every sub-question for manual review, plus heuristic flags: the count,
-sub-questions missing the subject terms, back-references ("it", "this", ...)
-and near-duplicate pairs (word Jaccard >= 0.6). The near-duplicate flag is
-inflated by the subject phrase every sub-question repeats, so read the pairs
-before trusting it.
+sub-questions missing the subject terms, back-references ("it", "this", ...),
+near-duplicate pairs (word Jaccard >= 0.6), and `names_both` (comparison case
+only: a sub-question naming both compared items, e.g. GNNs and transformers).
+The near-duplicate flag is inflated by the subject phrase every sub-question
+repeats, so read the pairs before trusting it.
 """
 
 import json
@@ -49,6 +50,12 @@ RUNS = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 BACKREF = re.compile(r"\b(it|its|this|these|those|they|them|the above|the question|such (?:methods|models|approaches))\b", re.I)
 
 
+def names_both_items(text: str) -> bool:
+    """True if a sub-question names both compared items (GNNs and transformers)."""
+    t = text.lower()
+    return ("graph neural network" in t or "gnn" in t) and "transformer" in t
+
+
 def jaccard(a: str, b: str) -> float:
     ta, tb = set(re.findall(r"[a-z0-9]+", a.lower())), set(re.findall(r"[a-z0-9]+", b.lower()))
     return len(ta & tb) / len(ta | tb) if ta | tb else 0.0
@@ -71,15 +78,17 @@ for label, question, subject in CASES:
         backrefs = {k: v for k, v in backrefs.items() if v}
         near_dups = [(a.sq_id, b.sq_id, round(jaccard(a.text, b.text), 2))
                      for i, a in enumerate(subs) for b in subs[i + 1:] if jaccard(a.text, b.text) >= 0.6]
+        # Comparison case only: a sub-question naming both compared items overlaps the per-item ones.
+        names_both = [s.sq_id for s in subs if label == "comparison" and names_both_items(s.text)]
         rows.append({"label": label, "run": run, "n": len(subs), "tokens": usage.total_tokens if usage else None,
                      "secs": round(secs, 1), "no_subject": no_subject, "backrefs": backrefs,
-                     "near_dups": near_dups, "error": err})
+                     "near_dups": near_dups, "names_both": names_both, "error": err})
         print(f"\n[{label} #{run}] n={len(subs)} tokens={rows[-1]['tokens']} {secs:.1f}s"
               + (f" ERROR {err}" if err else ""))
         print(f"  Q: {question}")
         for s in subs:
             print(f"  {s.sq_id}: {s.text}")
-        flags = {k: rows[-1][k] for k in ("no_subject", "backrefs", "near_dups") if rows[-1][k]}
+        flags = {k: rows[-1][k] for k in ("no_subject", "backrefs", "near_dups", "names_both") if rows[-1][k]}
         if flags:
             print(f"  FLAGS: {flags}")
 
@@ -93,6 +102,7 @@ print(json.dumps({
     "subq_missing_subject": sum(len(r["no_subject"]) for r in rows),
     "subq_with_backref": sum(len(r["backrefs"]) for r in rows),
     "near_dup_pairs": sum(len(r["near_dups"]) for r in rows),
+    "subq_naming_both": sum(len(r["names_both"]) for r in rows),
     "total_subqs": sum(r["n"] for r in rows),
     "tokens_total": sum(r["tokens"] or 0 for r in rows),
 }, indent=1))

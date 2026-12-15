@@ -151,6 +151,8 @@ def test_instructions_state_cap_narrow_case_and_data_rule():
     assert "repeated in every sub-question" in PLANNER_INSTRUCTIONS
     assert "without pronouns or references back to the question" in PLANNER_INSTRUCTIONS
     assert "Do not include IDs, explanations, or Markdown" in PLANNER_INSTRUCTIONS
+    assert "write one sub-question per item and no sub-question that compares them" in PLANNER_INSTRUCTIONS
+    assert "do not add aspects to reach 3" in PLANNER_INSTRUCTIONS
     assert "at least" not in PLANNER_INSTRUCTIONS
 
 
