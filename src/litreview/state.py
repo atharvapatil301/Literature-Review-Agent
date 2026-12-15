@@ -41,6 +41,8 @@ class PipelineState(TypedDict, total=False):
     budget_used: Annotated[dict, add_budget]  # {"tokens": int, "tool_calls": int}
     sub_questions: list[SubQuestion]          # by Planner
     candidates: list[CandidatePaper]          # by KG agent (both conditions), ranked; the Reader reads these
+    insertion_date: Optional[str]              # benchmark cutoff ("2025-05" or "2025-06-01"); the date filter drops candidates on/after it
+    date_filter_counts: dict                   # by date filter: kept / dropped / unknown, for the run log
     read_papers: list[RankedPaper]            # by Reader: deduplicated, re-ranked to the query
     evidence: list[EvidenceSpan]              # by Reader
     draft: Optional[Draft]                    # by Writer (latest)

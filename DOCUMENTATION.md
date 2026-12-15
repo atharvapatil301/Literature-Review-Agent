@@ -45,7 +45,7 @@ This document explains how the repository is organised, what everyone must know 
       - [Gaps between the builder and the proposal](#gaps-between-the-builder-and-the-proposal)
       - [Files](#files-1)
     - [6.4 Planner, Search agent, Reader](#64-planner-search-agent-reader)
-    - [6.5 Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness)
+    - [6.5 Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned; skeleton and benchmark plumbing in place
       - [Benchmark setup and smoke tests (2026-12-15)](#benchmark-setup-and-smoke-tests-2026-12-15)
   - [7. Open decisions](#7-open-decisions)
   - [8. Change log](#8-change-log)
@@ -198,6 +198,8 @@ There is one **candidate paper** model, `CandidatePaper`, agreed between the KG 
 | `budget_used` | every agent | each agent returns **only its own** usage, e.g. `{"tokens": 812, "tool_calls": 3}`; a reducer sums them |
 | `sub_questions` | Planner | |
 | `candidates` | KG agent | ranked `list[CandidatePaper]` in both conditions; the Reader reads it. Not cached per query yet (see 5.4 and 7) |
+| `insertion_date` | runner | benchmark cutoff (`"2025-05"` or `"2025-06-01"`); the date filter drops candidates published on/after it |
+| `date_filter_counts` | date filter | `kept`, `dropped`, `unknown`; log it with the run |
 | `read_papers` | Reader | list of `RankedPaper`: candidates deduplicated and re-ranked against the main query |
 | `evidence` | Reader | list of `EvidenceSpan` |
 | `draft` | Writer | latest draft |
@@ -629,11 +631,13 @@ pipeline = g.compile()
 
 #### Benchmark setup and smoke tests (2026-12-15)
 
-The harness is installed and its plumbing is verified. The pipeline graph above is still not written.
+The harness is installed and its plumbing is verified. The pipeline skeleton is written; the Inspect solvers and the single-agent variant are not.
+
+**Pipeline skeleton** (`src/litreview/pipeline/`). `build_pipeline` composes Planner → KG agent → date filter → Reader → Writer → checker with the checker's one-revision conditional edge (6.2). Node functions are passed in, so tests use stand-ins and the KG/non-KG difference stays inside the KG graph. The date filter runs between the KG agent and the Reader: `S2Client.dates` fetches every candidate's publication date in one batch call, `drop_after_cutoff` drops papers published on/after `state["insertion_date"]`, and undated papers are kept and counted in `date_filter_counts`. Tests in `tests/pipeline/`.
 
 **Install and access.**
 
-- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 231 tests pass and `tests/writer/test_renderer.py` stops skipping.
+- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 236 tests pass and `tests/writer/test_renderer.py` stops skipping.
 - Both datasets are gated. Accept <https://huggingface.co/datasets/allenai/asta-bench> and set `HF_TOKEN` and `HF_ACCESS_TOKEN` in `.env`. PaperFindingBench reads `HF_ACCESS_TOKEN`; the ScholarQA-CS2 rubrics read `HF_TOKEN`. PaperFindingBench scoring also downloads `tasks/paper_finder_bench/normalizer_reference.json` from the same repo, so a missing gate fails scoring, not just loading.
 - The judge model is set by the scorer, not by `--model`. Pin the ScholarQA-CS2 judge with `-T scorer_model=google/gemini-3.5-flash`: the task default `google/gemini-3-flash-preview` returns 404 on API v1 for our key, and the paper's `gemini-2.5-flash` is retired for new users. Inspect treats a 404 as retryable and makes 21 attempts with backoff, so a default ScholarQA-CS2 run sits idle instead of failing.
 
@@ -689,6 +693,7 @@ The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | Added the pipeline skeleton (`src/litreview/pipeline/`): `build_pipeline` composes Planner → KG agent → date filter → Reader → Writer → checker with one revision; `make_date_filter_node` drops candidates published on/after `PipelineState.insertion_date` from one `S2Client.dates` batch call, keeps undated papers and records `date_filter_counts`. Added `insertion_date` and `date_filter_counts` to `PipelineState`, and tests in `tests/pipeline/`. Updated 5.2 and 6.5. |
 | 2026-12-15 | Benchmark harness verified (6.5): added the `bench` extra (`astabench==0.5.4`, Inspect, `httpx 0.28.1`); recorded gated-dataset access (`HF_TOKEN`, `HF_ACCESS_TOKEN`); added fixed-output smoke tests (`scripts/bench_smoke.py`) for PaperFindingBench and ScholarQA-CS2 scoring; added gold-in-KG coverage for PaperFindingBench and LitSearch (`scripts/bench_coverage.py`) with the RQ2 implication. Recorded that the ScholarQA-CS2 judge default 404s and must be pinned to `gemini-3.5-flash`. Updated 2 and 6.5. |
 | 2026-12-15 | Added the Planner (`src/litreview/planner/`): one structured-output LLM call that decomposes the query into at most 3 sub-questions (`SQ1`..`SQn`, IDs assigned in code), with no retry; an empty result falls back to `SQ0` downstream. The prompt requires each sub-question to name the query's subject, because the KG grader and the Reader read sub-questions without the query, and gives a comparison question one sub-question per compared item instead of an extra "compare A and B" one. Offline tests in `tests/planner/`; live check in `scripts/eval_planner.py` (before/after on the comparison and survey cases). Updated the contents, 3 and 6.4. |
 | 2026-12-15 | KG agent: relevance grading now requires the paper to study the same kind of system, domain or population as the sub-question (a live run had admitted vision-language papers for an LLM query); `format` merges candidates whose normalised titles match (preprint and published versions under different ids); `parse` warns when the reply's sub-question ids do not match, instead of falling back silently. Updated 6.3. |
