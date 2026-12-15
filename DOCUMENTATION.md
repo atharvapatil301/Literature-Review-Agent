@@ -8,19 +8,47 @@ This document explains how the repository is organised, what everyone must know 
 
 ## Contents
 
-1. [Project summary](#1-project-summary)
-2. [Getting started](#2-getting-started)
-3. [Repository structure](#3-repository-structure)
-4. [Team workflow](#4-team-workflow)
-5. [Shared foundations (everyone)](#5-shared-foundations-everyone)
-6. [Components](#6-components)
-   - 6.1 [Writer agent](#61-writer-agent): done
-   - 6.2 [Citation checker](#62-citation-checker): done (code and tests); judge validation on the hand-labelled set pending
-   - 6.3 [Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent): builder done, full 200k-paper graph built and imported, KG agent implemented (offline tests; live end-to-end run pending)
-   - 6.4 [Planner, Search agent, Reader](#64-planner-search-agent-reader): Reader built (branch `reader-agent`); Planner built (`src/litreview/planner/`); Search covered by the KG agent (pending sign-off)
-   - 6.5 [Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned
-7. [Open decisions](#7-open-decisions)
-8. [Change log](#8-change-log)
+- [Project Documentation](#project-documentation)
+  - [Contents](#contents)
+  - [1. Project summary](#1-project-summary)
+  - [2. Getting started](#2-getting-started)
+  - [3. Repository structure](#3-repository-structure)
+  - [4. Team workflow](#4-team-workflow)
+  - [5. Shared foundations (everyone)](#5-shared-foundations-everyone)
+    - [5.1 `schemas.py`: data contracts](#51-schemaspy-data-contracts)
+    - [5.2 `state.py`: pipeline state](#52-statepy-pipeline-state)
+    - [5.3 `llm.py`: one model for every agent](#53-llmpy-one-model-for-every-agent)
+    - [5.4 Experimental-design rules every component must follow](#54-experimental-design-rules-every-component-must-follow)
+  - [6. Components](#6-components)
+    - [6.1 Writer agent](#61-writer-agent)
+      - [Interface](#interface)
+      - [Inside the Writer](#inside-the-writer)
+      - [The `Draft` (what the checker receives)](#the-draft-what-the-checker-receives)
+      - [Using the Writer in the pipeline](#using-the-writer-in-the-pipeline)
+      - [Settings](#settings)
+      - [Files](#files)
+      - [Decisions already made](#decisions-already-made)
+    - [6.2 Citation checker](#62-citation-checker)
+      - [Contract with the Writer (agreed)](#contract-with-the-writer-agreed)
+      - [Revision loop](#revision-loop)
+      - [Using the checker in the pipeline](#using-the-checker-in-the-pipeline)
+      - [How it works](#how-it-works)
+      - [Things to decide or add](#things-to-decide-or-add)
+    - [6.3 Knowledge graph and Graph agent](#63-knowledge-graph-and-graph-agent)
+      - [The KG agent (`src/litreview/kg/`)](#the-kg-agent-srclitreviewkg)
+      - [The builder (`kg_builder/`)](#the-builder-kg_builder)
+      - [The current graph (full build, 2026-12-09)](#the-current-graph-full-build-2026-12-09)
+      - [The graph (what the Graph agent reads)](#the-graph-what-the-graph-agent-reads)
+      - [How the proposal's traversals map onto this graph](#how-the-proposals-traversals-map-onto-this-graph)
+      - [Tools in the proposal](#tools-in-the-proposal)
+      - [Requirements from the rest of the system](#requirements-from-the-rest-of-the-system)
+      - [Gaps between the builder and the proposal](#gaps-between-the-builder-and-the-proposal)
+      - [Files](#files-1)
+    - [6.4 Planner, Search agent, Reader](#64-planner-search-agent-reader)
+    - [6.5 Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness)
+      - [Benchmark setup and smoke tests (2026-12-15)](#benchmark-setup-and-smoke-tests-2026-12-15)
+  - [7. Open decisions](#7-open-decisions)
+  - [8. Change log](#8-change-log)
 
 ---
 
@@ -83,7 +111,7 @@ GOOGLE_API_KEY=your-key
 
 Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`. A Gemini model name **without** a prefix makes LangChain try Google Vertex AI instead, which needs a Google Cloud project. Always include the prefix.
 
-**Optional:** `pip install astabench` lets the renderer test validate output against AstaBench's official schema. You will need it later to run the benchmarks anyway.
+**Benchmark harness:** add the `bench` extra (`pip install -e ".[dev,google,bench]"`). It installs `astabench==0.5.4` and Inspect, and pins `httpx 0.28.1`; run the tests after installing. Both benchmark datasets are gated: accept <https://huggingface.co/datasets/allenai/asta-bench> and set `HF_TOKEN` and `HF_ACCESS_TOKEN` in `.env`. See [6.5](#65-pipeline-runner-and-benchmark-harness).
 
 **Only if you run the KG agent:** add the `kg` extra (`pip install -e ".[dev,google,kg]"`), start the graph (see [6.3](#63-knowledge-graph-and-graph-agent)), and set `NEO4J_PASSWORD` (and optionally `S2_API_KEY`) in `.env`.
 
@@ -599,6 +627,42 @@ g.add_conditional_edges("checker", lambda s: "writer" if should_revise(s) else E
 pipeline = g.compile()
 ```
 
+#### Benchmark setup and smoke tests (2026-12-15)
+
+The harness is installed and its plumbing is verified. The pipeline graph above is still not written.
+
+**Install and access.**
+
+- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 231 tests pass and `tests/writer/test_renderer.py` stops skipping.
+- Both datasets are gated. Accept <https://huggingface.co/datasets/allenai/asta-bench> and set `HF_TOKEN` and `HF_ACCESS_TOKEN` in `.env`. PaperFindingBench reads `HF_ACCESS_TOKEN`; the ScholarQA-CS2 rubrics read `HF_TOKEN`. PaperFindingBench scoring also downloads `tasks/paper_finder_bench/normalizer_reference.json` from the same repo, so a missing gate fails scoring, not just loading.
+- The judge model is set by the scorer, not by `--model`. Pin the ScholarQA-CS2 judge with `-T scorer_model=google/gemini-3.5-flash`: the task default `google/gemini-3-flash-preview` returns 404 on API v1 for our key, and the paper's `gemini-2.5-flash` is retired for new users. Inspect treats a 404 as retryable and makes 21 attempts with backoff, so a default ScholarQA-CS2 run sits idle instead of failing.
+
+**Smoke tests.** `scripts/bench_smoke.py` returns fixed output and calls no model. It checks that a task loads and that its scorer runs in this environment; it says nothing about answer quality.
+
+```bash
+inspect eval astabench/paper_finder_validation -T with_search_tools=false \
+  --solver scripts/bench_smoke.py@fixed_pfb -S paper_id=204960716 \
+  --sample-id specific_7 --model mockllm/model
+
+inspect eval astabench/sqa -T split=dev -T with_search_tools=false \
+  -T scorer_model=google/gemini-3.5-flash \
+  --solver scripts/bench_smoke.py@fixed_sqa --limit 1 --model mockllm/model
+```
+
+The first scores `specific_f1 = 1.000` and `adjusted_f1_micro_avg = 1.000`; the second finishes in 5 seconds with `global_avg = 0.500` on the fake answer. Verified against `astabench 0.5.4`: PaperFindingBench's headline is `adjusted_f1_micro_avg`; `recall@20` is LitSearch's metric. The §1 summary predates this contract check. With `with_search_tools=false` no `ASTA_TOOL_KEY` is needed to solve. Scoring still makes one Semantic Scholar date call with that key, and without it every returned id is logged as `invalid_corpusids`; the score is unaffected.
+
+**Coverage.** `scripts/bench_coverage.py` counts how many gold corpus ids exist as `:Paper` nodes in the KG:
+
+| Benchmark | Split | Gold ids in KG | Queries with no gold in KG |
+|---|---|---|---|
+| PaperFindingBench | validation | 50/319 (15.7%) | 60/66 (90.9%) |
+| PaperFindingBench | test | 94/910 (10.3%) | 236/267 (88.4%) |
+| LitSearch | full | 114/639 (17.8%) | 485/597 (81.2%) |
+
+The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3), and PaperFindingBench gold skews to recent arXiv-heavy work that those indexes miss. The LitSearch corpus overlaps the graph on 10,674 of 64,183 papers (16.6%); `data/litsearch_corpus_ids.txt` holds those corpus ids for the LitSearch scorer. Semantic PaperFindingBench gold is `known_to_be_good`, which is non-exhaustive, so its share is a lower bound.
+
+**Implication for RQ2.** 88–91% of PaperFindingBench queries have no gold paper in the KG at all, and the KG condition still runs the Semantic Scholar fallback, so the KG can only change the result on the covered slice. A small KG-minus-non-KG effect, with a paired interval that includes 0, is the expected outcome on this graph. Report the coverage numbers next to the result instead of reading a null as a pipeline bug.
+
 ---
 
 ## 7. Open decisions
@@ -625,6 +689,7 @@ pipeline = g.compile()
 
 | Date | Change |
 |---|---|
+| 2026-12-15 | Benchmark harness verified (6.5): added the `bench` extra (`astabench==0.5.4`, Inspect, `httpx 0.28.1`); recorded gated-dataset access (`HF_TOKEN`, `HF_ACCESS_TOKEN`); added fixed-output smoke tests (`scripts/bench_smoke.py`) for PaperFindingBench and ScholarQA-CS2 scoring; added gold-in-KG coverage for PaperFindingBench and LitSearch (`scripts/bench_coverage.py`) with the RQ2 implication. Recorded that the ScholarQA-CS2 judge default 404s and must be pinned to `gemini-3.5-flash`. Updated 2 and 6.5. |
 | 2026-12-15 | Added the Planner (`src/litreview/planner/`): one structured-output LLM call that decomposes the query into at most 3 sub-questions (`SQ1`..`SQn`, IDs assigned in code), with no retry; an empty result falls back to `SQ0` downstream. The prompt requires each sub-question to name the query's subject, because the KG grader and the Reader read sub-questions without the query, and gives a comparison question one sub-question per compared item instead of an extra "compare A and B" one. Offline tests in `tests/planner/`; live check in `scripts/eval_planner.py` (before/after on the comparison and survey cases). Updated the contents, 3 and 6.4. |
 | 2026-12-15 | KG agent: relevance grading now requires the paper to study the same kind of system, domain or population as the sub-question (a live run had admitted vision-language papers for an LLM query); `format` merges candidates whose normalised titles match (preprint and published versions under different ids); `parse` warns when the reply's sub-question ids do not match, instead of falling back silently. Updated 6.3. |
 | 2026-12-14 | Merged the candidate models into one `CandidatePaper` per paper (`sq_ids`, `score`, `paths`, `abstract`, full-text `sections`); removed `Candidate`, `CandidatePassage` and `ranked_candidates`. The KG agent now fetches full text with one `sections` query instead of `chunk_ft` keyword passages; the Reader reads `candidates`. Updated 5.1, 5.2, 6.3, 6.4 and 7. |
