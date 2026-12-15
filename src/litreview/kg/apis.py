@@ -74,6 +74,7 @@ class _BaseClient:
         self.max_retries = max_retries
         self.sleep = sleep
         self.clock = clock
+        # shortcut: spacing is per instance and not thread-safe; share one client per process, add a lock if queries run in parallel
         self._last_send: float | None = None
 
     def _request(self, method: str, url: str, *, params=None, json=None) -> httpx.Response | None:
@@ -88,15 +89,19 @@ class _BaseClient:
             except httpx.TransportError as exc:
                 response = None
                 if attempt < self.max_retries:
-                    self.sleep(float(2**attempt))
+                    self.sleep(max(2.0**attempt, self.min_interval))
                 else:
                     log.warning("%s %s failed after retries: %s", method, url, exc)
                 continue
+            if response.status_code in (401, 403):
+                # A bad key would otherwise turn every call into a silent empty result.
+                raise RuntimeError(f"{method} {url} returned {response.status_code}: check the API key")
             if response.status_code < 500 and response.status_code != 429:
                 return response
             if attempt < self.max_retries:
                 delay = _retry_after(response)
-                self.sleep(delay if delay is not None else float(2**attempt))
+                # A retry is a request too, so it never goes out sooner than min_interval.
+                self.sleep(max(delay if delay is not None else 2.0**attempt, self.min_interval))
             else:
                 log.warning("%s %s returned %s after retries", method, url, response.status_code)
         return None
@@ -104,7 +109,8 @@ class _BaseClient:
 
 class S2Client(_BaseClient):
     def __init__(self, api_key: str | None = None, client: httpx.Client | None = None, **kwargs):
-        kwargs.setdefault("min_interval", 1.0)
+        # S2 allows 1 request/s across all endpoints, counted on arrival; 10% margin absorbs network jitter.
+        kwargs.setdefault("min_interval", 1.1)
         super().__init__(client=client, **kwargs)
         if api_key:
             self.client.headers["x-api-key"] = api_key
