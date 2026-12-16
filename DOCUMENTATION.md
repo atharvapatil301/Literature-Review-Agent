@@ -594,7 +594,7 @@ Also from the proposal: the candidate list that reaches the Reader is what LitSe
 
 ### 6.5 Pipeline runner and benchmark harness
 
-**Status: unassigned.** Folder: `src/litreview/pipeline/`. The RQ2 harness is implemented; the RQ1 single-agent arms are not.
+**Status: unassigned.** Folder: `src/litreview/pipeline/`. The RQ2 harness and test runs are done; the RQ1 single-agent arms are not.
 
 **Responsibilities:**
 
@@ -683,7 +683,7 @@ The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3
 
 RQ2 stays as framed in 1: KG condition versus non-KG condition on paper finding, on the two multi-agent arms only (`multi_kg`, `multi_nokg`; the single-agent arms belong to RQ1). A null is a valid result and is reported with the coverage table above, not reframed after seeing it.
 
-**Done.** `find_papers`, PFB adapter, request and planner caches, LitSearch task and scorer are merged. Ran all 66 validation queries in both arms at depth (maximum number of results returned per query in the PaperFindingBench envelope) 30.
+**Done.** `find_papers`, PFB adapter, request and planner caches, LitSearch task and scorer are merged. Ran all 66 validation queries in both arms at depth 30 (the maximum number of results per query in the PFB envelope), then the test splits and the paired bootstrap.
 
 | Arm | `adjusted_f1_micro_avg` | semantic | specific | metadata |
 |---|---|---|---|---|
@@ -694,7 +694,9 @@ Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interva
 
 **Decision rule.** The primary result is supported if the 95% paired bootstrap interval for `adjusted_f1_micro_avg` (KG minus non-KG) over the 267 test queries excludes 0. Report it with the per-type means, `estimated_recall_at_30`, mean list length, the share of candidates found through the KG (`paths`), the count of queries scored 0 by the nDCG quirk, and the coverage table above. LitSearch is secondary and cannot overturn the PaperFindingBench result.
 
-**Remaining.** A4: git tag, PaperFindingBench test × 2 arms, LitSearch 597 × 2 arms, and the paired bootstrap. At depth 30 that is about $20–25 of GPT-4o judging and 4–5 hours of run time.
+**Test run (2026-12-16).** PaperFindingBench test, 267 queries per arm: KG 0.0574 vs non-KG 0.0545, delta +0.0029, 95% CI [-0.0043, +0.0097]. Per type: semantic -0.0035 [-0.0115, +0.0039], specific +0.0385 [+0.0193, +0.0602], metadata -0.0009 [-0.0226, +0.0200]. LitSearch, 597 queries per arm: recall@20 KG 0.312 vs non-KG 0.296, delta +0.0157, 95% CI [-0.0157, +0.0469]; broad +0.0055 [-0.0584, +0.0694], specific +0.0192 [-0.0158, +0.0543]. Both arms had 0 sample errors; 9–10 failed S2 requests in PFB and 2–6 in LitSearch; LitSearch had about 400 zero-recall queries per arm. Depth 30 bound on 41/267 and 35/267 PFB queries. **RQ2 is not supported:** the primary interval includes 0, and the specific-query slice is reported as a per-type finding only.
+
+**Remaining.** The write-up. The LitSearch corpus–KG overlap is 10,674/64,183 papers (16.6%), already measured. SQA (RQ1) is unaffected.
 
 ---
 
@@ -723,6 +725,7 @@ Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interva
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | RQ2 test results: PFB test 267 × 2 (KG 0.0574 vs non-KG 0.0545, delta +0.0029, 95% CI [-0.0043, +0.0097]; specific +0.0385 [+0.0193, +0.0602]); LitSearch 597 × 2 (recall@20 +0.0157, 95% CI [-0.0157, +0.0469]). RQ2 not supported. Updated 6.5. |
 | 2026-12-16 | RQ2 status after A1–A3: added the `find_papers`/LitSearch solvers, request and planner caches, PFB adapter, and the validation results (66 queries per arm: 0.0569 non-KG vs 0.0574 KG; paired delta +0.0005, 95% CI [-0.013, +0.014]); depth fixed at 30. Updated 1 (RQ2 metric and benchmark table), 6.5 (status, graph note, RQ2 status), and 7 (caching decided, depth added). |
 | 2026-12-16 | A2: added the LitSearch task and scorer (`src/litreview/pipeline/litsearch.py`): 597 queries from Hugging Face, corpus-filtered recall@5 and recall@20, with specificity and query_set in the sample metadata. `--limit 5` runs scored for both arms (0.100 recall each); the 155 broad / 442 specific split was confirmed at load. Tests in `tests/pipeline/test_litsearch.py`. Updated 6.5. |
 | 2026-12-15 | A1: added the disk request cache at `kg/apis._BaseClient._request` (successful responses only, hit/miss counters), the per-query planner cache (`pipeline/cache.py`), and the PFB adapter (`pipeline/pfb.py`) with the `find_papers` solver. The adapter dedupes, applies the shared date filter, caps depth and emits the AstaBench envelope with title + year + abstract evidence. Tests in `tests/pipeline/` and `tests/kg/test_apis.py`. Updated 6.5. |
