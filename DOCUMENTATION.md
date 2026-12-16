@@ -45,8 +45,9 @@ This document explains how the repository is organised, what everyone must know 
       - [Gaps between the builder and the proposal](#gaps-between-the-builder-and-the-proposal)
       - [Files](#files-1)
     - [6.4 Planner, Search agent, Reader](#64-planner-search-agent-reader)
-    - [6.5 Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness): unassigned; skeleton and benchmark plumbing in place
+    - [6.5 Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness)
       - [Benchmark setup and smoke tests (2026-12-15)](#benchmark-setup-and-smoke-tests-2026-12-15)
+      - [RQ2 status (2026-12-16)](#rq2-status-2026-12-16)
   - [7. Open decisions](#7-open-decisions)
   - [8. Change log](#8-change-log)
 
@@ -57,7 +58,7 @@ This document explains how the repository is organised, what everyone must know 
 We are building a multi-agent literature-review system and testing two research questions:
 
 - **RQ1:** At the same budget, does a multi-agent system beat a single agent? (primary metric: ScholarQA-CS2 score)
-- **RQ2:** Does a knowledge-graph (KG) tool improve paper-finding recall? (primary metric: PaperFindingBench recall@20)
+- **RQ2:** Does a knowledge-graph (KG) tool improve paper-finding? (primary metric: PaperFindingBench `adjusted_f1_micro_avg`; secondary: LitSearch recall@5 and recall@20)
 
 We run **four variants**: single-agent or multi-agent, each with or without the KG. Within each pair, only one thing changes.
 
@@ -81,9 +82,9 @@ The KG agent replaces the proposal's separate Search and Graph agents. Its `use_
 
 | Benchmark | What it scores | Read from |
 |---|---|---|
-| PaperFindingBench | ranked paper list | KG agent output, `candidates` (the Writer does **not** run) |
-| LitSearch | retrieval stage only | candidate list passed to the Reader |
-| ScholarQA-CS2 | final cited answer | Writer output, rendered with `to_sqa_json` |
+| PaperFindingBench | ranked paper list with verbatim evidence | `find_papers`: Planner → KG agent → PFB adapter, `{"output": {"results": [...]}}` |
+| LitSearch | retrieval recall | the same `find_papers` output, filtered to the fixed 64,183-paper corpus by its own Inspect task |
+| ScholarQA-CS2 | final cited answer | `answer`: the full pipeline, rendered with `to_sqa_json` |
 
 ---
 
@@ -593,18 +594,18 @@ Also from the proposal: the candidate list that reaches the Reader is what LitSe
 
 ### 6.5 Pipeline runner and benchmark harness
 
-**Status: unassigned.** Folder: `src/litreview/pipeline/`.
+**Status: unassigned.** Folder: `src/litreview/pipeline/`. The RQ2 harness is implemented; the RQ1 single-agent arms are not.
 
 **Responsibilities:**
 
 - Build the full LangGraph graph from the agent nodes, for all four variants.
 - Hold the per-task budget cap (tokens and tool calls across all agents).
-- Cache search results in the non-KG runs and replay them in the KG runs.
-- Run each task 3 times per variant and save all outputs and traces.
-- Handle API errors (rate limits, timeouts) with retries. Agents currently let these errors through.
-- Connect to AstaBench, which runs on the Inspect framework: ScholarQA-CS2 answers come from `to_sqa_json(state["draft"])`, and PaperFindingBench answers come from the ranked candidate list.
+- Cache search results in the non-KG runs and replay them in the KG runs. Implemented for RQ2: request cache plus planner cache.
+- Run each task 3 times per variant and save all outputs and traces. Pending the temperature decision in 7; one run at temperature 0 is the current plan.
+- Handle API errors (rate limits, timeouts) with retries. Implemented in the HTTP clients; failed requests are counted per sample.
+- Connect to AstaBench, which runs on the Inspect framework: ScholarQA-CS2 answers come from `to_sqa_json(state["draft"])`, and PaperFindingBench gets the PFB adapter's `{"output": ...}` envelope.
 
-**Graph sketch** (not in the repo yet; other agents' node functions don't exist yet):
+**Graph sketch** (implemented in `src/litreview/pipeline/graph.py`; shown here for orientation):
 
 ```python
 from langgraph.graph import END, START, StateGraph
@@ -631,13 +632,13 @@ pipeline = g.compile()
 
 #### Benchmark setup and smoke tests (2026-12-15)
 
-The harness is installed and its plumbing is verified. The pipeline skeleton is written; the Inspect solvers and the single-agent variant are not.
+The harness is installed and its plumbing is verified. The multi-agent solvers are written (`answer`, `find_papers`); the single-agent variant is not.
 
 **Pipeline skeleton** (`src/litreview/pipeline/`). `build_pipeline` composes Planner → KG agent → date filter → Reader → Writer → checker with the checker's one-revision conditional edge (6.2). Node functions are passed in, so tests use stand-ins and the KG/non-KG difference stays inside the KG graph. The date filter runs between the KG agent and the Reader: `S2Client.dates` fetches every candidate's publication date in one batch call, `drop_after_cutoff` drops papers published on/after `state["insertion_date"]`, and undated papers are kept and counted in `date_filter_counts`. Tests in `tests/pipeline/`.
 
 `bench.py@answer` runs the multi-agent arms for ScholarQA-CS2. It reads the question from `metadata["initial_prompt"]` (or `raw_query`) and the cutoff from `metadata["insertion_date"]`, invokes the graph in a worker thread, renders `to_sqa_json`, and puts `candidates`, `budget_used` and `date_filter_counts` into the sample metadata for the log. It never reads `state.target`. The single-agent arms raise until B2. The Reader's default `hybrid+rerank` needs `CLOUDFLARE_API_TOKEN` and `COHERE_API_KEY`.
 
-`bench.py@find_papers` runs Planner → KG agent → PFB adapter for PaperFindingBench and LitSearch: dedupe, the same date filter, one depth cap (default 30, set on PFB validation), then `{"output": {"results": [...]}}` with title + year + abstract evidence in both arms. No cutoff means no date lookup. A pipeline failure returns an empty envelope and logs the error. Both solvers share the disk request cache in `kg/apis._BaseClient._request` (successful responses only; hit/miss counts are in the sample metadata) and a per-query planner cache; both live under `data/cache/` and `LITREVIEW_CACHE_DIR` overrides the directory.
+`bench.py@find_papers` runs Planner → KG agent → PFB adapter for PaperFindingBench and LitSearch: dedupe, the same date filter, one depth cap (default 30, set on PFB validation), then `{"output": {"results": [...]}}` with title + year + abstract evidence in both arms. No cutoff means no date lookup. A pipeline failure returns an empty envelope and logs the error. Both solvers share the disk request cache in `kg/apis._BaseClient._request` (successful responses only; hit/miss/failed counts are in the sample metadata) and a per-query planner cache; both live under `data/cache/` and `LITREVIEW_CACHE_DIR` overrides the directory. `LITREVIEW_S2_MIN_INTERVAL` (default 1.1 s) and `LITREVIEW_S2_RETRIES` (default 3) pace Semantic Scholar when the key is rate-limited.
 
 `litsearch.py@litsearch` is the standalone LitSearch task: 597 public queries (config `query`, split `full`; 155 broad / 442 specific), scored as recall@5 and recall@20 after dropping ids outside the 64,183-paper corpus (`data/litsearch_corpus_ids.txt`). It runs with the same solver:
 
@@ -664,7 +665,7 @@ inspect eval astabench/sqa -T split=dev -T with_search_tools=false \
   --solver scripts/bench_smoke.py@fixed_sqa --limit 1 --model mockllm/model
 ```
 
-The first scores `specific_f1 = 1.000` and `adjusted_f1_micro_avg = 1.000`; the second finishes in 5 seconds with `global_avg = 0.500` on the fake answer. Verified against `astabench 0.5.4`: PaperFindingBench's headline is `adjusted_f1_micro_avg`; `recall@20` is LitSearch's metric. The §1 summary predates this contract check. With `with_search_tools=false` no `ASTA_TOOL_KEY` is needed to solve. Scoring still makes one Semantic Scholar date call with that key, and without it every returned id is logged as `invalid_corpusids`; the score is unaffected.
+The first scores `specific_f1 = 1.000` and `adjusted_f1_micro_avg = 1.000`; the second finishes in 5 seconds with `global_avg = 0.500` on the fake answer. Verified against `astabench 0.5.4`: PaperFindingBench's headline is `adjusted_f1_micro_avg`; `recall@20` is LitSearch's metric, as recorded in 1. With `with_search_tools=false` no `ASTA_TOOL_KEY` is needed to solve. Scoring still makes one Semantic Scholar date call with that key, and without it every returned id is logged as `invalid_corpusids`; the score is unaffected.
 
 **Coverage.** `scripts/bench_coverage.py` counts how many gold corpus ids exist as `:Paper` nodes in the KG:
 
@@ -676,7 +677,24 @@ The first scores `specific_f1 = 1.000` and `adjusted_f1_micro_avg = 1.000`; the 
 
 The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3), and PaperFindingBench gold skews to recent arXiv-heavy work that those indexes miss. The LitSearch corpus overlaps the graph on 10,674 of 64,183 papers (16.6%); `data/litsearch_corpus_ids.txt` holds those corpus ids for the LitSearch scorer. Semantic PaperFindingBench gold is `known_to_be_good`, which is non-exhaustive, so its share is a lower bound.
 
-**Implication for RQ2.** 88–91% of PaperFindingBench queries have no gold paper in the KG at all, and the KG condition still runs the Semantic Scholar fallback, so the KG can only change the result on the covered slice. A small KG-minus-non-KG effect, with a paired interval that includes 0, is the expected outcome on this graph. Report the coverage numbers next to the result instead of reading a null as a pipeline bug.
+**Implication for RQ2.** 88–91% of PaperFindingBench queries have no gold paper in the KG at all, and the KG condition still runs the Semantic Scholar fallback, so the KG can only change the result on the covered slice. A small KG-minus-non-KG effect, with a paired interval that includes 0, is the expected outcome on this graph. Report the coverage numbers next to the result instead of reading a null as a pipeline bug. The 2026-12-16 validation run confirmed this (below).
+
+#### RQ2 status (2026-12-16)
+
+RQ2 stays as framed in 1: KG condition versus non-KG condition on paper finding, on the two multi-agent arms only (`multi_kg`, `multi_nokg`; the single-agent arms belong to RQ1). A null is a valid result and is reported with the coverage table above, not reframed after seeing it.
+
+**Done.** `find_papers`, PFB adapter, request and planner caches, LitSearch task and scorer are merged. Ran all 66 validation queries in both arms at depth (maximum number of results returned per query in the PaperFindingBench envelope) 30.
+
+| Arm | `adjusted_f1_micro_avg` | semantic | specific | metadata |
+|---|---|---|---|---|
+| non-KG | 0.0569 | 0.070 | 0.038 | 0.000 |
+| KG | 0.0574 | 0.066 | 0.061 | 0.000 |
+
+Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interval of [-0.013, +0.014]: no effect. The KG arm trades semantic (-0.004) for specific (+0.023), and neither arm answers metadata queries. Depth 30 binds on 11/66 non-KG and 14/66 KG samples, so it stays. The run had 0 sample errors and 5 failed Semantic Scholar requests out of 370 (1 non-KG, 4 KG), all counted in the sample metadata; the test run must show `failed: 0`.
+
+**Decision rule.** The primary result is supported if the 95% paired bootstrap interval for `adjusted_f1_micro_avg` (KG minus non-KG) over the 267 test queries excludes 0. Report it with the per-type means, `estimated_recall_at_30`, mean list length, the share of candidates found through the KG (`paths`), the count of queries scored 0 by the nDCG quirk, and the coverage table above. LitSearch is secondary and cannot overturn the PaperFindingBench result.
+
+**Remaining.** A4: git tag, PaperFindingBench test × 2 arms, LitSearch 597 × 2 arms, and the paired bootstrap. At depth 30 that is about $20–25 of GPT-4o judging and 4–5 hours of run time.
 
 ---
 
@@ -692,7 +710,8 @@ The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3
 | Fixed judge model separate from the backbone | whole team | proposed |
 | Candidate paper model in `schemas.py` | Reader + KG | **agreed** (2026-12-14): one `CandidatePaper` per paper with `sq_ids`, `paths` and full-text `sections`; `Candidate`/`CandidatePassage` removed. Open follow-up: only KG papers carry full text. Papers from Semantic Scholar (every paper in the non-KG condition, and cited works resolved through Semantic Scholar) reach the Reader as abstracts only. Recall (RQ2) is scored on the candidate list and is unaffected, but answer quality can differ between conditions because of the text the Reader gets |
 | What `similar_to` means (the graph has coupling and themes, no embedding similarity) | KG | decided: the `COUPLED` edge (bibliographic coupling). Theme expansion is deferred until it shows a recall gain on the dev split |
-| Caching API results (rule 5.4.4) | KG + pipeline | open. The KG agent does not cache Semantic Scholar results, so the KG and non-KG conditions (and repeat runs) can see different API results |
+| Caching API results (rule 5.4.4) | KG + pipeline | **implemented** (2026-12-16): `_BaseClient._request` caches successful S2/arXiv responses under `data/cache/http`, and `plan()` is cached per query under `data/cache/plans`. Failed requests are not cached and are counted in the sample metadata |
+| PaperFindingBench depth cap | pipeline | decided 30 (2026-12-16, on validation); it binds on about 20% of queries |
 | How `kg_upsert` and the per-task overlay work on a frozen Neo4j graph | KG + pipeline | open |
 | Which extractor `extract_concepts` uses for overlay papers at run time | KG | open |
 | `max_evidence_tokens` | Writer | set during the dev pilot |
@@ -704,6 +723,7 @@ The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | RQ2 status after A1–A3: added the `find_papers`/LitSearch solvers, request and planner caches, PFB adapter, and the validation results (66 queries per arm: 0.0569 non-KG vs 0.0574 KG; paired delta +0.0005, 95% CI [-0.013, +0.014]); depth fixed at 30. Updated 1 (RQ2 metric and benchmark table), 6.5 (status, graph note, RQ2 status), and 7 (caching decided, depth added). |
 | 2026-12-16 | A2: added the LitSearch task and scorer (`src/litreview/pipeline/litsearch.py`): 597 queries from Hugging Face, corpus-filtered recall@5 and recall@20, with specificity and query_set in the sample metadata. `--limit 5` runs scored for both arms (0.100 recall each); the 155 broad / 442 specific split was confirmed at load. Tests in `tests/pipeline/test_litsearch.py`. Updated 6.5. |
 | 2026-12-15 | A1: added the disk request cache at `kg/apis._BaseClient._request` (successful responses only, hit/miss counters), the per-query planner cache (`pipeline/cache.py`), and the PFB adapter (`pipeline/pfb.py`) with the `find_papers` solver. The adapter dedupes, applies the shared date filter, caps depth and emits the AstaBench envelope with title + year + abstract evidence. Tests in `tests/pipeline/` and `tests/kg/test_apis.py`. Updated 6.5. |
 | 2026-12-15 | Added the ScholarQA-CS2 `answer` solver (`src/litreview/pipeline/bench.py`): builds one multi-agent graph per eval from the Planner, KG agent, Reader, Writer and checker, reads the question and cutoff from sample metadata (never `state.target`), runs the pipeline in a worker thread, renders `to_sqa_json`, and logs `candidates`, `budget_used` and `date_filter_counts`. Single-agent variants raise until B2. Tests in `tests/pipeline/test_bench.py`. Updated 6.5. |
