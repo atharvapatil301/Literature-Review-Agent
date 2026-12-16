@@ -1,17 +1,19 @@
-"""Inspect solvers for the benchmark tasks
+"""Inspect solvers for the benchmark tasks.
 
-    inspect eval astabench/sqa -T split=dev -T with_search_tools=false \
-      -T scorer_model=google/gemini-3.5-flash \
-      --solver src/litreview/pipeline/bench.py@answer -S variant=multi_kg \
-      --limit 2 --max-samples 1
+    inspect eval astabench/sqa ... --solver src/litreview/pipeline/bench.py@answer \
+      -S variant=multi_kg
+    inspect eval astabench/paper_finder_validation ... \
+      --solver src/litreview/pipeline/bench.py@find_papers -S use_kg=false
 
-The multi-agent arms run the graph from `graph.build_pipeline`. The single-agent
-arms are added in B2 and raise until then. One S2Client and one Neo4j driver are
-shared for the whole eval, so keep `--max-samples` at 1-2.
+`answer` runs the multi-agent RQ1 graph (the single-agent arms land in B2).
+`find_papers` runs Planner -> KG agent -> PFB adapter for PaperFindingBench and
+LitSearch. One S2Client and one Neo4j driver are shared per eval, so keep
+`--max-samples` at 1-2.
 """
 
 import asyncio
 import atexit
+import json
 import logging
 import os
 
@@ -24,10 +26,11 @@ from litreview.kg import build_kg_graph, make_kg_node
 from litreview.kg.apis import ArxivClient, S2Client
 from litreview.kg.neo4j_client import Neo4jKG
 from litreview.llm import get_chat_model
-from litreview.planner import make_planner_node
 from litreview.reader import build_reader_graph, make_reader_node
 from litreview.writer import build_writer_graph, make_llm_generator, make_writer_node, to_sqa_json
+from litreview.pipeline.cache import make_cached_planner_node
 from litreview.pipeline.graph import build_pipeline
+from litreview.pipeline.pfb import to_pfb_output
 
 log = logging.getLogger(__name__)
 
@@ -43,27 +46,35 @@ def parse_variant(variant: str) -> bool:
     return USE_KG[variant]
 
 
+def _cache_dir() -> str:
+    return os.getenv("LITREVIEW_CACHE_DIR") or "data/cache"
+
+
+def _connect_kg() -> Neo4jKG:
+    password = os.getenv("NEO4J_PASSWORD")
+    if not password:
+        raise RuntimeError("Set NEO4J_PASSWORD in .env for KG arms.")
+    kg = Neo4jKG.connect(
+        os.getenv("NEO4J_URI") or "bolt://localhost:7687",
+        os.getenv("NEO4J_USER") or "neo4j",
+        password,
+    )
+    atexit.register(kg.close)
+    return kg
+
+
 def build_answer_graph(variant: str):
     """The multi-agent graph for one variant. Clients live until the process exits."""
     use_kg = parse_variant(variant)
     load_dotenv()
+    cache = _cache_dir()
     llm = get_chat_model()
-    s2 = S2Client(os.getenv("S2_API_KEY"))
-    kg = None
-    if use_kg:
-        password = os.getenv("NEO4J_PASSWORD")
-        if not password:
-            raise RuntimeError("Set NEO4J_PASSWORD in .env for KG arms.")
-        kg = Neo4jKG.connect(
-            os.getenv("NEO4J_URI") or "bolt://localhost:7687",
-            os.getenv("NEO4J_USER") or "neo4j",
-            password,
-        )
-        atexit.register(kg.close)
+    s2 = S2Client(os.getenv("S2_API_KEY"), cache_dir=f"{cache}/http")
+    kg = _connect_kg() if use_kg else None
     return build_pipeline(
-        planner_node=make_planner_node(llm),
+        planner_node=make_cached_planner_node(llm, f"{cache}/plans"),
         kg_node=make_kg_node(
-            build_kg_graph(llm, kg, s2, ArxivClient(), use_kg=use_kg)
+            build_kg_graph(llm, kg, s2, ArxivClient(cache_dir=f"{cache}/http"), use_kg=use_kg)
         ),
         reader_node=make_reader_node(build_reader_graph(llm)),
         writer_node=make_writer_node(build_writer_graph(make_llm_generator(llm))),
@@ -99,6 +110,64 @@ async def run_answer(
     return to_sqa_json(draft), metadata
 
 
+def build_find_papers(use_kg: bool):
+    """Planner and KG agent for the PFB/LitSearch arms, sharing the request cache."""
+    load_dotenv()
+    cache = _cache_dir()
+    llm = get_chat_model()
+    s2 = S2Client(os.getenv("S2_API_KEY"), cache_dir=f"{cache}/http")
+    kg = _connect_kg() if use_kg else None
+    planner = make_cached_planner_node(llm, f"{cache}/plans")
+    kg_node = make_kg_node(
+        build_kg_graph(llm, kg, s2, ArxivClient(cache_dir=f"{cache}/http"), use_kg=use_kg)
+    )
+    return planner, kg_node, s2
+
+
+def _run_find_papers_sync(planner, kg_node, s2, state: dict, depth: int):
+    budget: dict[str, int] = {}
+    for node in (planner, kg_node):
+        out = node(state)
+        state.update(out)
+        for key, value in (out.get("budget_used") or {}).items():
+            budget[key] = budget.get(key, 0) + value
+    candidates = state.get("candidates") or []
+    cutoff = state.get("insertion_date")
+    dates = s2.dates([c.corpus_id for c in candidates]) if candidates and cutoff else {}
+    output, counts = to_pfb_output(
+        candidates, dates, insertion_date=cutoff, depth=depth
+    )
+    return output, counts, budget, candidates
+
+
+async def run_find_papers(
+    planner,
+    kg_node,
+    s2,
+    *,
+    query: str,
+    query_id: str,
+    insertion_date: str | None = None,
+    depth: int = 30,
+) -> tuple[str, dict]:
+    """Run Planner -> KG agent -> PFB adapter and return (envelope JSON, log metadata)."""
+    state = {"query_id": query_id, "query": query}
+    if insertion_date:
+        state["insertion_date"] = insertion_date
+    before = s2.cache_stats
+    output, counts, budget, candidates = await asyncio.to_thread(
+        _run_find_papers_sync, planner, kg_node, s2, state, depth
+    )
+    after = s2.cache_stats
+    metadata = {
+        "budget_used": budget,
+        "date_filter_counts": counts,
+        "candidates": [c.model_dump() for c in candidates],
+        "cache": {k: after[k] - before[k] for k in after},
+    }
+    return json.dumps(output), metadata
+
+
 @solver
 def answer(variant: str = "multi_kg"):
     graph = build_answer_graph(variant)
@@ -117,6 +186,35 @@ def answer(variant: str = "multi_kg"):
         except Exception:
             log.exception("pipeline failed for sample %s", state.sample_id)
             raise
+        state.metadata.update(metadata)
+        state.output.completion = completion
+        return state
+
+    return solve
+
+
+@solver
+def find_papers(use_kg: bool = False, depth: int = 30):
+    planner, kg_node, s2 = build_find_papers(use_kg)
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        query = state.metadata.get("raw_query") or state.metadata.get("initial_prompt")
+        if not query:
+            raise ValueError(f"sample {state.sample_id} has no raw_query/initial_prompt")
+        try:
+            completion, metadata = await run_find_papers(
+                planner, kg_node, s2,
+                query=query,
+                query_id=str(state.sample_id),
+                insertion_date=state.metadata.get("insertion_date"),
+                depth=depth,
+            )
+        except Exception as exc:
+            # PFB reads an error key in the answer as a failed sample, so log it and
+            # return an empty, valid envelope instead (roadmap 4.2).
+            log.exception("find_papers failed for sample %s", state.sample_id)
+            state.metadata["error"] = f"{type(exc).__name__}: {exc}"
+            completion, metadata = json.dumps({"output": {"results": []}}), {}
         state.metadata.update(metadata)
         state.output.completion = completion
         return state

@@ -4,10 +4,13 @@ Tests inject ``httpx.MockTransport`` plus fake ``sleep``/``clock``, so nothing h
 requires network access or real waiting in the test suite.
 """
 
+import hashlib
+import json
 import logging
 import re
 import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import httpx
 
@@ -77,16 +80,53 @@ class _BaseClient:
         sleep=time.sleep,
         clock=time.monotonic,
         timeout: float = 30.0,
+        cache_dir: str | Path | None = None,
     ):
         self.client = client or httpx.Client(timeout=timeout)
         self.min_interval = min_interval
         self.max_retries = max_retries
         self.sleep = sleep
         self.clock = clock
+        # Response cache: successful responses only, keyed by the request. The
+        # non-KG arm fills it and the KG arm replays it (roadmap 5.4.4).
+        self._cache_dir = Path(cache_dir) if cache_dir else None
+        self.cache_hits = 0
+        self.cache_misses = 0
         # shortcut: spacing is per instance and not thread-safe; share one client per process, add a lock if queries run in parallel
         self._last_send: float | None = None
 
+    @property
+    def cache_stats(self) -> dict:
+        return {"hits": self.cache_hits, "misses": self.cache_misses}
+
+    def _cache_path(self, method: str, url: str, params, body) -> Path | None:
+        if self._cache_dir is None:
+            return None
+        key = repr((method, url, sorted((params or {}).items()), json.dumps(body, sort_keys=True, default=str)))
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
+        return self._cache_dir / digest[:2] / f"{digest}.json"
+
+    def _read_cache(self, path: Path) -> httpx.Response | None:
+        try:
+            data = json.loads(path.read_text())
+            return httpx.Response(status_code=data["status"], content=data["content"].encode("utf-8"))
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _write_cache(self, path: Path, response: httpx.Response) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"status": response.status_code, "content": response.text}))
+        tmp.replace(path)
+
     def _request(self, method: str, url: str, *, params=None, json=None) -> httpx.Response | None:
+        cache_path = self._cache_path(method, url, params, json)
+        if cache_path is not None:
+            cached = self._read_cache(cache_path)
+            if cached is not None:
+                self.cache_hits += 1
+                return cached
+            self.cache_misses += 1
         for attempt in range(self.max_retries + 1):
             if self._last_send is not None and attempt == 0:
                 wait = self.min_interval - (self.clock() - self._last_send)
@@ -106,6 +146,8 @@ class _BaseClient:
                 # A bad key would otherwise turn every call into a silent empty result.
                 raise RuntimeError(f"{method} {url} returned {response.status_code}: check the API key")
             if response.status_code < 500 and response.status_code != 429:
+                if cache_path is not None and response.status_code == 200:
+                    self._write_cache(cache_path, response)
                 return response
             if attempt < self.max_retries:
                 delay = _retry_after(response)
