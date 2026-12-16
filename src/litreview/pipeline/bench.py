@@ -18,16 +18,16 @@ import os
 from dotenv import load_dotenv
 from inspect_ai.solver import Generate, TaskState, solver
 
-from ..checker import CitationChecker, LLMVerifier, make_checker_node
-from ..checker.judge_llm import get_judge_model
-from ..kg import build_kg_graph, make_kg_node
-from ..kg.apis import ArxivClient, S2Client
-from ..kg.neo4j_client import Neo4jKG
-from ..llm import get_chat_model
-from ..planner import make_planner_node
-from ..reader import build_reader_graph, make_reader_node
-from ..writer import build_writer_graph, make_llm_generator, make_writer_node, to_sqa_json
-from .graph import build_pipeline
+from litreview.checker import CitationChecker, LLMVerifier, make_checker_node
+from litreview.checker.judge_llm import get_judge_model
+from litreview.kg import build_kg_graph, make_kg_node
+from litreview.kg.apis import ArxivClient, S2Client
+from litreview.kg.neo4j_client import Neo4jKG
+from litreview.llm import get_chat_model
+from litreview.planner import make_planner_node
+from litreview.reader import build_reader_graph, make_reader_node
+from litreview.writer import build_writer_graph, make_llm_generator, make_writer_node, to_sqa_json
+from litreview.pipeline.graph import build_pipeline
 
 log = logging.getLogger(__name__)
 

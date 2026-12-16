@@ -51,3 +51,16 @@ def test_run_answer_returns_sqa_json_and_log_metadata():
 def test_run_answer_without_a_draft_raises():
     with pytest.raises(RuntimeError):
         asyncio.run(run_answer(FakeGraph({}), query="q", query_id="case_1"))
+
+
+def test_solver_file_loads_the_way_inspect_loads_it():
+    """Inspect imports a --solver path as a top-level module, so relative imports fail."""
+    pytest.importorskip("inspect_ai")
+    from pathlib import Path
+
+    from inspect_ai._util.module import load_module
+
+    path = Path(__file__).resolve().parents[2] / "src/litreview/pipeline/bench.py"
+    module = load_module(path)
+
+    assert getattr(module.answer, "name", None) or module.answer
