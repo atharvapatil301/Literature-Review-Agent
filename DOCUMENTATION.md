@@ -639,9 +639,16 @@ The harness is installed and its plumbing is verified. The pipeline skeleton is 
 
 `bench.py@find_papers` runs Planner → KG agent → PFB adapter for PaperFindingBench and LitSearch: dedupe, the same date filter, one depth cap (default 30, set on PFB validation), then `{"output": {"results": [...]}}` with title + year + abstract evidence in both arms. No cutoff means no date lookup. A pipeline failure returns an empty envelope and logs the error. Both solvers share the disk request cache in `kg/apis._BaseClient._request` (successful responses only; hit/miss counts are in the sample metadata) and a per-query planner cache; both live under `data/cache/` and `LITREVIEW_CACHE_DIR` overrides the directory.
 
+`litsearch.py@litsearch` is the standalone LitSearch task: 597 public queries (config `query`, split `full`; 155 broad / 442 specific), scored as recall@5 and recall@20 after dropping ids outside the 64,183-paper corpus (`data/litsearch_corpus_ids.txt`). It runs with the same solver:
+
+```bash
+inspect eval src/litreview/pipeline/litsearch.py@litsearch \
+  --solver src/litreview/pipeline/bench.py@find_papers -S use_kg=true --max-samples 1
+```
+
 **Install and access.**
 
-- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 240 tests pass and `tests/writer/test_renderer.py` stops skipping.
+- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 255 tests pass and `tests/writer/test_renderer.py` stops skipping.
 - Both datasets are gated. Accept <https://huggingface.co/datasets/allenai/asta-bench> and set `HF_TOKEN` and `HF_ACCESS_TOKEN` in `.env`. PaperFindingBench reads `HF_ACCESS_TOKEN`; the ScholarQA-CS2 rubrics read `HF_TOKEN`. PaperFindingBench scoring also downloads `tasks/paper_finder_bench/normalizer_reference.json` from the same repo, so a missing gate fails scoring, not just loading.
 - The judge model is set by the scorer, not by `--model`. Pin the ScholarQA-CS2 judge with `-T scorer_model=google/gemini-3.5-flash`: the task default `google/gemini-3-flash-preview` returns 404 on API v1 for our key, and the paper's `gemini-2.5-flash` is retired for new users. Inspect treats a 404 as retryable and makes 21 attempts with backoff, so a default ScholarQA-CS2 run sits idle instead of failing.
 
@@ -697,6 +704,7 @@ The graph is 200,000 English CS papers from S2ORC with a DBLP or ACL id (see 6.3
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | A2: added the LitSearch task and scorer (`src/litreview/pipeline/litsearch.py`): 597 queries from Hugging Face, corpus-filtered recall@5 and recall@20, with specificity and query_set in the sample metadata. `--limit 5` runs scored for both arms (0.100 recall each); the 155 broad / 442 specific split was confirmed at load. Tests in `tests/pipeline/test_litsearch.py`. Updated 6.5. |
 | 2026-12-15 | A1: added the disk request cache at `kg/apis._BaseClient._request` (successful responses only, hit/miss counters), the per-query planner cache (`pipeline/cache.py`), and the PFB adapter (`pipeline/pfb.py`) with the `find_papers` solver. The adapter dedupes, applies the shared date filter, caps depth and emits the AstaBench envelope with title + year + abstract evidence. Tests in `tests/pipeline/` and `tests/kg/test_apis.py`. Updated 6.5. |
 | 2026-12-15 | Added the ScholarQA-CS2 `answer` solver (`src/litreview/pipeline/bench.py`): builds one multi-agent graph per eval from the Planner, KG agent, Reader, Writer and checker, reads the question and cutoff from sample metadata (never `state.target`), runs the pipeline in a worker thread, renders `to_sqa_json`, and logs `candidates`, `budget_used` and `date_filter_counts`. Single-agent variants raise until B2. Tests in `tests/pipeline/test_bench.py`. Updated 6.5. |
 | 2026-12-15 | Added the pipeline skeleton (`src/litreview/pipeline/`): `build_pipeline` composes Planner → KG agent → date filter → Reader → Writer → checker with one revision; `make_date_filter_node` drops candidates published on/after `PipelineState.insertion_date` from one `S2Client.dates` batch call, keeps undated papers and records `date_filter_counts`. Added `insertion_date` and `date_filter_counts` to `PipelineState`, and tests in `tests/pipeline/`. Updated 5.2 and 6.5. |
