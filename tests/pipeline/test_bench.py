@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from litreview.pipeline.bench import parse_variant, run_answer
-from litreview.schemas import CandidatePaper
+from litreview.pipeline.bench import parse_variant, run_answer, run_find_papers
+from litreview.schemas import CandidatePaper, SubQuestion
 from tests.checker.mock_data import make_mock_draft
 
 
@@ -51,6 +51,61 @@ def test_run_answer_returns_sqa_json_and_log_metadata():
 def test_run_answer_without_a_draft_raises():
     with pytest.raises(RuntimeError):
         asyncio.run(run_answer(FakeGraph({}), query="q", query_id="case_1"))
+
+
+class FakeS2:
+    def __init__(self, dates):
+        self._dates = dates
+        self.calls = 0
+        self.cache_stats = {"hits": 0, "misses": 0}
+
+    def dates(self, ids):
+        self.calls += 1
+        return self._dates
+
+
+def test_run_find_papers_builds_the_envelope_and_sums_the_budget():
+    def planner(state):
+        return {
+            "sub_questions": [SubQuestion(sq_id="SQ1", text="q")],
+            "budget_used": {"tokens": 10, "tool_calls": 0},
+        }
+
+    def kg(state):
+        return {
+            "candidates": [
+                CandidatePaper(corpus_id="1", title="T", abstract="A", sq_ids=["SQ1"]),
+                CandidatePaper(corpus_id="2", title="T2", abstract="A2", sq_ids=["SQ1"]),
+            ],
+            "budget_used": {"tokens": 20, "tool_calls": 3},
+        }
+
+    s2 = FakeS2({"1": "2024-01-01", "2": "2025-06-01"})
+    out, metadata = asyncio.run(
+        run_find_papers(
+            planner, kg, s2, query="q", query_id="case_1",
+            insertion_date="2025-06", depth=5,
+        )
+    )
+
+    assert [r["paper_id"] for r in json.loads(out)["output"]["results"]] == ["1"]
+    assert metadata["budget_used"] == {"tokens": 30, "tool_calls": 3}
+    assert metadata["date_filter_counts"]["dropped"] == 1
+    assert metadata["candidates"][0]["corpus_id"] == "1"
+
+
+def test_run_find_papers_skips_the_date_lookup_without_a_cutoff():
+    s2 = FakeS2({})
+    out, _ = asyncio.run(run_find_papers(
+        lambda state: {},
+        lambda state: {"candidates": [CandidatePaper(corpus_id="1", title="T", sq_ids=["SQ1"])]},
+        s2,
+        query="q",
+        query_id="case_1",
+    ))
+
+    assert s2.calls == 0
+    assert json.loads(out)["output"]["results"][0]["paper_id"] == "1"
 
 
 def test_solver_file_loads_the_way_inspect_loads_it():
