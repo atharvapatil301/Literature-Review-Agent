@@ -92,12 +92,14 @@ class _BaseClient:
         self._cache_dir = Path(cache_dir) if cache_dir else None
         self.cache_hits = 0
         self.cache_misses = 0
+        self.failed_requests = 0
         # shortcut: spacing is per instance and not thread-safe; share one client per process, add a lock if queries run in parallel
         self._last_send: float | None = None
 
     @property
     def cache_stats(self) -> dict:
-        return {"hits": self.cache_hits, "misses": self.cache_misses}
+        return {"hits": self.cache_hits, "misses": self.cache_misses,
+                "failed": self.failed_requests}
 
     def _cache_path(self, method: str, url: str, params, body) -> Path | None:
         if self._cache_dir is None:
@@ -155,6 +157,7 @@ class _BaseClient:
                 self.sleep(max(delay if delay is not None else 2.0**attempt, self.min_interval))
             else:
                 log.warning("%s %s returned %s after retries", method, url, response.status_code)
+        self.failed_requests += 1
         return None
 
 

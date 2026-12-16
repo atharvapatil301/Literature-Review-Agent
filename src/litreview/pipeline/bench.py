@@ -63,13 +63,23 @@ def _connect_kg() -> Neo4jKG:
     return kg
 
 
+def _s2_client(cache: str) -> S2Client:
+    """S2 with pacing/retries tunable when the key is rate-limited."""
+    return S2Client(
+        os.getenv("S2_API_KEY"),
+        cache_dir=f"{cache}/http",
+        min_interval=float(os.getenv("LITREVIEW_S2_MIN_INTERVAL") or 1.1),
+        max_retries=int(os.getenv("LITREVIEW_S2_RETRIES") or 3),
+    )
+
+
 def build_answer_graph(variant: str):
     """The multi-agent graph for one variant. Clients live until the process exits."""
     use_kg = parse_variant(variant)
     load_dotenv()
     cache = _cache_dir()
     llm = get_chat_model()
-    s2 = S2Client(os.getenv("S2_API_KEY"), cache_dir=f"{cache}/http")
+    s2 = _s2_client(cache)
     kg = _connect_kg() if use_kg else None
     return build_pipeline(
         planner_node=make_cached_planner_node(llm, f"{cache}/plans"),
@@ -115,7 +125,7 @@ def build_find_papers(use_kg: bool):
     load_dotenv()
     cache = _cache_dir()
     llm = get_chat_model()
-    s2 = S2Client(os.getenv("S2_API_KEY"), cache_dir=f"{cache}/http")
+    s2 = _s2_client(cache)
     kg = _connect_kg() if use_kg else None
     planner = make_cached_planner_node(llm, f"{cache}/plans")
     kg_node = make_kg_node(

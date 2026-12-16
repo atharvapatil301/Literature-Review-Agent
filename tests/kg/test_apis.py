@@ -112,7 +112,7 @@ def test_s2_request_cache_replays_successful_responses(tmp_path):
     second = s2.batch(["CorpusId:1"])
 
     assert len(calls) == 1
-    assert s2.cache_stats == {"hits": 1, "misses": 1}
+    assert s2.cache_stats == {"hits": 1, "misses": 1, "failed": 0}
     assert second == first
 
 
@@ -128,7 +128,7 @@ def test_s2_cache_stores_only_successes(tmp_path):
     s2.match_title("x")
 
     assert len(calls) == 2
-    assert s2.cache_stats == {"hits": 0, "misses": 2}
+    assert s2.cache_stats == {"hits": 0, "misses": 2, "failed": 0}
 
 
 def test_s2_match_title_404_returns_none_no_retry():
