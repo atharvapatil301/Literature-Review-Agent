@@ -5,7 +5,9 @@
     inspect eval astabench/paper_finder_validation ... \
       --solver src/litreview/pipeline/bench.py@find_papers -S use_kg=false
 
-`answer` runs the multi-agent RQ1 graph (the single-agent arms land in B2).
+`answer` runs one RQ1 arm: the multi-agent graph (multi_kg, multi_nokg) or the
+single ReAct agent (single_kg, single_nokg; tune its step limit with
+-S recursion_limit=N).
 `find_papers` runs Planner -> KG agent -> PFB adapter for PaperFindingBench and
 LitSearch. One S2Client and one Neo4j driver are shared per eval, so keep
 `--max-samples` at 1-2.
@@ -27,6 +29,7 @@ from litreview.kg.apis import ArxivClient, S2Client
 from litreview.kg.neo4j_client import Neo4jKG
 from litreview.llm import get_chat_model
 from litreview.reader import build_reader_graph, make_reader_node
+from litreview.single import DEFAULT_RECURSION_LIMIT, SingleAgentRunner
 from litreview.writer import build_writer_graph, make_llm_generator, make_writer_node, to_sqa_json
 from litreview.pipeline.cache import make_cached_planner_node
 from litreview.pipeline.graph import build_pipeline
@@ -38,12 +41,15 @@ USE_KG = {"multi_kg": True, "multi_nokg": False, "single_kg": True, "single_nokg
 
 
 def parse_variant(variant: str) -> bool:
-    """Return use_kg for an RQ1 variant; the single-agent arms are B2."""
+    """Return use_kg for an RQ1 variant."""
     if variant not in USE_KG:
         raise ValueError(f"Unknown variant {variant!r}; expected one of {sorted(USE_KG)}")
-    if variant.startswith("single"):
-        raise NotImplementedError(f"{variant} is the single-agent arm; added in B2")
     return USE_KG[variant]
+
+
+def is_single(variant: str) -> bool:
+    parse_variant(variant)
+    return variant.startswith("single")
 
 
 def _cache_dir() -> str:
@@ -93,6 +99,30 @@ def build_answer_graph(variant: str):
     )
 
 
+def build_single_runner(variant: str, recursion_limit: int = DEFAULT_RECURSION_LIMIT) -> SingleAgentRunner:
+    """The single-agent arm, with the same model, clients, caches and judge as the multi arms."""
+    use_kg = parse_variant(variant)
+    load_dotenv()
+    cache = _cache_dir()
+    return SingleAgentRunner(
+        get_chat_model(),
+        s2=_s2_client(cache),
+        arxiv=ArxivClient(cache_dir=f"{cache}/http"),
+        verifier=LLMVerifier(get_judge_model()),
+        kg=_connect_kg() if use_kg else None,
+        use_kg=use_kg,
+        recursion_limit=recursion_limit,
+    )
+
+
+def _round0_metadata(draft, check_report) -> dict:
+    """Round-0 citation results, logged the same way for every arm."""
+    out = {"validation_round0": draft.validation.model_dump()} if draft is not None else {}
+    if check_report is not None:
+        out["check_round0"] = check_report.model_dump()
+    return out
+
+
 async def run_answer(
     graph,
     *,
@@ -117,7 +147,38 @@ async def run_answer(
         "date_filter_counts": out.get("date_filter_counts") or {},
         "candidates": [c.model_dump() for c in out.get("candidates") or []],
     }
+    drafts, checks = out.get("draft_history") or [], out.get("check_history") or []
+    if drafts:
+        metadata.update(_round0_metadata(drafts[0], checks[0] if checks else None))
     return to_sqa_json(draft), metadata
+
+
+async def run_single_answer(
+    runner,
+    *,
+    query: str,
+    query_id: str,
+    insertion_date: str | None = None,
+    check_for_metrics: bool = True,
+) -> tuple[str, dict]:
+    """Run the single agent on one question and return (SQA JSON, log metadata).
+
+    With check_for_metrics, the checker also judges the final answer so the
+    faithfulness metrics exist for this arm too. That check does not change the
+    answer and is logged apart from budget_used.
+    """
+    result = await asyncio.to_thread(runner.run, query, query_id, insertion_date)
+    metadata = {
+        "budget_used": result.budget_used,
+        "date_filter_counts": result.date_filter_counts,
+        "candidates": [c.model_dump() for c in result.candidates],
+        "single_agent": result.trace,
+    }
+    report = await asyncio.to_thread(runner.check, result.draft) if check_for_metrics else None
+    metadata.update(_round0_metadata(result.draft, report))
+    if report is not None:
+        metadata["metrics_check_tokens"] = report.usage.total_tokens
+    return to_sqa_json(result.draft), metadata
 
 
 def build_find_papers(use_kg: bool):
@@ -179,16 +240,18 @@ async def run_find_papers(
 
 
 @solver
-def answer(variant: str = "multi_kg"):
-    graph = build_answer_graph(variant)
+def answer(variant: str = "multi_kg", recursion_limit: int = DEFAULT_RECURSION_LIMIT):
+    single = is_single(variant)
+    runner = build_single_runner(variant, recursion_limit) if single else build_answer_graph(variant)
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
         query = state.metadata.get("initial_prompt") or state.metadata.get("raw_query")
         if not query:
             raise ValueError(f"sample {state.sample_id} has no initial_prompt/raw_query")
+        run = run_single_answer if single else run_answer
         try:
-            completion, metadata = await run_answer(
-                graph,
+            completion, metadata = await run(
+                runner,
                 query=query,
                 query_id=str(state.sample_id),
                 insertion_date=state.metadata.get("insertion_date"),

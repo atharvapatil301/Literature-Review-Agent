@@ -48,6 +48,14 @@ This document explains how the repository is organised, what everyone must know 
     - [6.5 Pipeline runner and benchmark harness](#65-pipeline-runner-and-benchmark-harness)
       - [Benchmark setup and smoke tests (2026-12-15)](#benchmark-setup-and-smoke-tests-2026-12-15)
       - [RQ2 status (2026-12-16)](#rq2-status-2026-12-16)
+    - [6.6 Single agent (RQ1 single-agent arms)](#66-single-agent-rq1-single-agent-arms)
+      - [How it works](#how-it-works-1)
+      - [Tools](#tools)
+      - [What is shared with the multi-agent arms](#what-is-shared-with-the-multi-agent-arms)
+      - [Budget, step limit and logging](#budget-step-limit-and-logging)
+      - [Running it](#running-it)
+      - [Files](#files-2)
+      - [Status and remaining work](#status-and-remaining-work)
   - [7. Open decisions](#7-open-decisions)
   - [8. Change log](#8-change-log)
 
@@ -78,13 +86,23 @@ research query
 
 The KG agent replaces the proposal's separate Search and Graph agents. Its `use_kg` flag is the only difference between the KG and non-KG conditions (see 6.3). This change is **pending sign-off** from the Planner and Reader owners.
 
+**Single-agent version** (the RQ1 baseline, see [6.6](#66-single-agent-rq1-single-agent-arms)): one ReAct agent does every step above itself, with the same tools and the merged instructions of every role, and its answer goes through the Writer's validator and renderer:
+
+```
+research query
+   -> ReAct agent    plans, searches (KG and/or Semantic Scholar), reads evidence,
+                     writes and checks its own citations, choosing the order itself
+   -> final structured call (the Writer's draft schema) -> the Writer's citation validator
+   -> answer
+```
+
 **Benchmarks and where each one reads from:**
 
 | Benchmark | What it scores | Read from |
 |---|---|---|
 | PaperFindingBench | ranked paper list with verbatim evidence | `find_papers`: Planner → KG agent → PFB adapter, `{"output": {"results": [...]}}` |
 | LitSearch | retrieval recall | the same `find_papers` output, filtered to the fixed 64,183-paper corpus by its own Inspect task |
-| ScholarQA-CS2 | final cited answer | `answer`: the full pipeline, rendered with `to_sqa_json` |
+| ScholarQA-CS2 | final cited answer | `answer`: the multi-agent pipeline or the single agent (`-S variant=...`), both rendered with `to_sqa_json` |
 
 ---
 
@@ -114,6 +132,8 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 
 **Benchmark harness:** add the `bench` extra (`pip install -e ".[dev,google,bench]"`). It installs `astabench==0.5.4` and Inspect, and pins `httpx 0.28.1`; run the tests after installing. Both benchmark datasets are gated: accept <https://huggingface.co/datasets/allenai/asta-bench> and set `HF_TOKEN` and `HF_ACCESS_TOKEN` in `.env`. See [6.5](#65-pipeline-runner-and-benchmark-harness).
 
+**Only if you run the Reader or the single agent:** add the `reader` extra (`pip install -e ".[dev,google,reader]"`) and set `CLOUDFLARE_API_TOKEN` and `COHERE_API_KEY` in `.env`. Passage retrieval also needs `rank-bm25` (in the `dev` and `reader` extras); without it, it fails with `No module named 'rank_bm25'`.
+
 **Only if you run the KG agent:** add the `kg` extra (`pip install -e ".[dev,google,kg]"`), start the graph (see [6.3](#63-knowledge-graph-and-graph-agent)), and set `NEO4J_PASSWORD` (and optionally `S2_API_KEY`) in `.env`.
 
 **Only if you build the knowledge graph:** `kg_builder/` is a separate project with its own environment (uv, Python 3.12, an NVIDIA GPU, Docker for Neo4j). It does not use the `.venv` above, and the root `python -m pytest` does not run its tests. See [6.3](#63-knowledge-graph-and-graph-agent) and `kg_builder/DOCUMENTATION.md`.
@@ -139,6 +159,7 @@ Provider prefixes: `google_genai` (Google AI Studio key), `anthropic`, `openai`.
 │   ├── planner/              Planner: decomposes the query into at most 3 sub-questions
 │   ├── search/               only if the KG agent does not take over search (see 1)
 │   ├── reader/               Reader agent (see src/litreview/reader/README.md)
+│   ├── single/               Single agent for the RQ1 single-agent arms (see src/litreview/single/README.md)
 │   └── pipeline/             full graph + benchmark runner (to be added)
 ├── tests/
 │   ├── writer/               one test folder per component
@@ -223,7 +244,7 @@ Every agent must get its model this way, never by creating a model directly. The
 These come from the proposal. Breaking one makes the comparison invalid.
 
 1. **The same model, decoding settings and prompts in all four variants.** Use `get_chat_model()`, and keep prompts as constants in code.
-2. **Expose your agent's instructions as one constant** (for example, the Writer's `WRITER_INSTRUCTIONS`). The single-agent variant merges all role instructions into one prompt, so it needs to import them.
+2. **Expose your agent's instructions as one constant** (for example, the Writer's `WRITER_INSTRUCTIONS`). The single-agent variant merges all role instructions into one prompt, so it needs to import them. It does so in `ROLE_INSTRUCTIONS` (`src/litreview/single/prompts.py`), so changing a role's constant also changes the single agent's prompt, and a test fails if a role's text is missing from it.
 3. **Report every token and tool call** through `budget_used`. All conditions run under the same per-task cap.
 4. **Search results are cached per query** in the non-KG runs and replayed in the KG runs, so the KG comparison sees identical candidate papers.
 5. **The KG is built once and frozen** before any run. During a task, new papers go to a per-task overlay that is discarded afterwards.
@@ -594,7 +615,7 @@ Also from the proposal: the candidate list that reaches the Reader is what LitSe
 
 ### 6.5 Pipeline runner and benchmark harness
 
-**Status: unassigned.** Folder: `src/litreview/pipeline/`. The RQ2 harness and test runs are done; the RQ1 single-agent arms are not.
+**Status: unassigned.** Folder: `src/litreview/pipeline/`. The RQ2 harness and test runs are done. The RQ1 single-agent arms are implemented (see [6.6](#66-single-agent-rq1-single-agent-arms)); the RQ1 dev and test runs (B3, B4) are not done yet.
 
 **Responsibilities:**
 
@@ -632,11 +653,11 @@ pipeline = g.compile()
 
 #### Benchmark setup and smoke tests (2026-12-15)
 
-The harness is installed and its plumbing is verified. The multi-agent solvers are written (`answer`, `find_papers`); the single-agent variant is not.
+The harness is installed and its plumbing is verified. The multi-agent solvers are written (`answer`, `find_papers`); the single-agent variant is not (added 2026-12-16, see 6.6).
 
 **Pipeline skeleton** (`src/litreview/pipeline/`). `build_pipeline` composes Planner → KG agent → date filter → Reader → Writer → checker with the checker's one-revision conditional edge (6.2). Node functions are passed in, so tests use stand-ins and the KG/non-KG difference stays inside the KG graph. The date filter runs between the KG agent and the Reader: `S2Client.dates` fetches every candidate's publication date in one batch call, `drop_after_cutoff` drops papers published on/after `state["insertion_date"]`, and undated papers are kept and counted in `date_filter_counts`. Tests in `tests/pipeline/`.
 
-`bench.py@answer` runs the multi-agent arms for ScholarQA-CS2. It reads the question from `metadata["initial_prompt"]` (or `raw_query`) and the cutoff from `metadata["insertion_date"]`, invokes the graph in a worker thread, renders `to_sqa_json`, and puts `candidates`, `budget_used` and `date_filter_counts` into the sample metadata for the log. It never reads `state.target`. The single-agent arms raise until B2. The Reader's default `hybrid+rerank` needs `CLOUDFLARE_API_TOKEN` and `COHERE_API_KEY`.
+`bench.py@answer` runs the multi-agent arms for ScholarQA-CS2. It reads the question from `metadata["initial_prompt"]` (or `raw_query`) and the cutoff from `metadata["insertion_date"]`, invokes the graph in a worker thread, renders `to_sqa_json`, and puts `candidates`, `budget_used` and `date_filter_counts` into the sample metadata for the log. It never reads `state.target`. The single-agent arms raised until B2; since 2026-12-16 `answer` runs them too (`-S variant=single_kg` or `single_nokg`, see 6.6). Since then `answer` also logs `validation_round0` (the round-0 draft's `ValidationReport`) and `check_round0` (the round-0 `CheckReport`) for every arm, so the citation-faithfulness metrics can be read from the logs. The Reader's default `hybrid+rerank` needs `CLOUDFLARE_API_TOKEN` and `COHERE_API_KEY`.
 
 `bench.py@find_papers` runs Planner → KG agent → PFB adapter for PaperFindingBench and LitSearch: dedupe, the same date filter, one depth cap (default 30, set on PFB validation), then `{"output": {"results": [...]}}` with title + year + abstract evidence in both arms. No cutoff means no date lookup. A pipeline failure returns an empty envelope and logs the error. Both solvers share the disk request cache in `kg/apis._BaseClient._request` (successful responses only; hit/miss/failed counts are in the sample metadata) and a per-query planner cache; both live under `data/cache/` and `LITREVIEW_CACHE_DIR` overrides the directory. `LITREVIEW_S2_MIN_INTERVAL` (default 1.1 s) and `LITREVIEW_S2_RETRIES` (default 3) pace Semantic Scholar when the key is rate-limited.
 
@@ -700,6 +721,102 @@ Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interva
 
 ---
 
+### 6.6 Single agent (RQ1 single-agent arms)
+
+**Status: implemented** (code and offline tests). Folder: `src/litreview/single/`, tests in `tests/single/`. Remaining: B2's live check (2 SQA dev questions per single arm), then B3 and B4 (see [Status and remaining work](#status-and-remaining-work)). More detail: [`src/litreview/single/README.md`](src/litreview/single/README.md).
+
+**What it does:** answers a ScholarQA-CS2 question alone. One ReAct agent (LangGraph's `create_react_agent`) plans, searches, grades, reads, writes and checks its own citations, choosing the order and the number of tool calls itself. RQ1 compares it with the multi-agent pipeline (6.1–6.5) at a comparable token budget. There are two arms: `single_kg` and `single_nokg`.
+
+#### How it works
+
+```
+question -> ReAct agent loop (the tools below; at most recursion_limit steps)
+         -> final structured call: the research log as text -> LLMDraft (the Writer's schema)
+         -> validate_draft (the Writer's citation validator) -> Draft -> to_sqa_json
+```
+
+1. **System prompt** (`prompts.py`): a short preamble and a step-by-step workflow, then every role's instructions, imported verbatim: `PLANNER_INSTRUCTIONS`, `PARSE_INSTRUCTIONS`, `GRADE_INSTRUCTIONS`, `SUFFICIENCY_INSTRUCTIONS`, `WRITER_INSTRUCTIONS`, `REVISION_INSTRUCTIONS` and `CHECKER_INSTRUCTIONS` (rule 5.4.2). The KG and non-KG prompts differ only in the search step, just as `use_kg` changes only the KG agent's routing: KG search first, plus Semantic Scholar for sub-questions with fewer than 3 relevant papers; or Semantic Scholar only.
+2. **Agent loop** (`agent.py`): `create_react_agent` with the backbone from `get_chat_model()`. The agent's last message is its answer in plain text, with evidence IDs in brackets.
+3. **Final answer:** one structured call turns the research log into an `LLMDraft`, with one retry. The log is passed as plain text, so no provider has to accept a tool-call history it did not issue, and a run cut off by the step limit still gets an answer. If both attempts fail, the draft is empty and marked `WRITER_ERROR`, as in the Writer.
+4. **Validation and rendering:** the Writer's `validate_draft` and `to_sqa_json`, so citations are formatted identically in all four arms and RQ1 does not measure formatting differences.
+
+#### Tools
+
+| Tool | Arms | Runs this multi-agent code | Returns |
+|---|---|---|---|
+| `search_kg(sub_question, keywords, entities)` | `single_kg` | KG agent: `kg_search_node` → `enrich_node` → `format_node` | ranked papers: corpus ID, title, abstract preview (full text is kept for reading) |
+| `search_semantic_scholar(sub_question, keywords)` | both | KG agent: `api_search_node` → `enrich_node` → `format_node` | ranked papers (abstract only) |
+| `get_evidence(sub_question, corpus_ids, extra_queries)` | both | Reader: `get_evidence` + `cap_per_paper` (5 passages, at most 3 per paper); with `extra_queries`, the Reader's stronger search (rerank pool doubled) | passages, each with an evidence ID (`E1`, `E2`, ...) |
+| `verify_citation(claim, evidence_ids)` | both | Citation checker: `CitationChecker(LLMVerifier(get_judge_model()))` | supported / partial / unsupported, overall and per citation, with a rationale |
+
+- Sub-questions get IDs (`SQ1`, ...) the first time a tool sees their text; later calls may use the ID.
+- Evidence IDs are stable: a passage returned twice keeps its ID. The final answer may cite only these IDs; any other ID is dropped and counted by the validator (`invalid_reference_rate`).
+- Both search tools apply the pipeline's date filter (`drop_after_cutoff`) before the agent sees any result.
+- A Semantic Scholar request that fails (429 after retries, or an outage) is reported to the agent as a failure, not as "no papers found", so it does not keep retrying with other keywords. Failures are counted in `failed_searches`.
+- One lock serialises the tools, because the model can request several tools in one turn and the tool node runs them in threads.
+
+#### What is shared with the multi-agent arms
+
+| | Multi-agent arms | Single-agent arms |
+|---|---|---|
+| Backbone model and decoding | `get_chat_model()` | same |
+| Instructions | one constant per role | all of them, merged |
+| Search, enrichment, ranking | KG agent nodes | the same functions, as tools |
+| Date cutoff | date-filter node | the same function, inside the search tools |
+| Passage retrieval | Reader's `get_evidence` | the same call and settings |
+| Citation judge | checker's `LLMVerifier(get_judge_model())` | the same, behind `verify_citation` |
+| Output | `validate_draft` → `to_sqa_json` | the same |
+| Request cache, S2 pacing | shared `S2Client` / `ArxivClient` | the same clients |
+
+What differs is the architecture under test: who decides the steps (a fixed graph or the agent), what the writing step sees (the Reader's selected spans or everything in the agent's context), and how citations are checked (every claim checked, then one revision; or the agent calling `verify_citation` itself).
+
+#### Budget, step limit and logging
+
+- `budget_used["tokens"]` = agent turns + the final structured call + `verify_citation` judge tokens. `tool_calls` is counted the way the multi-agent nodes count it: Cypher queries, HTTP requests, `get_evidence` calls and judge calls.
+- `recursion_limit` (default 50, a placeholder) bounds the loop; each tool round is about two graph steps. Near the limit, `create_react_agent` stops by itself with "Sorry, need more steps to process this request."; that message is dropped, the run is marked `hit_recursion_limit`, and the final call answers from the evidence found so far. A `GraphRecursionError` is handled the same way.
+- Every agent turn re-sends the merged system prompt (about 3,000 tokens), so tokens grow with the number of turns. A first live run (non-KG, with Semantic Scholar rate-limited) used about 3,500 tokens per turn.
+- `bench.py@answer` logs, per sample: `budget_used`, `date_filter_counts`, `candidates`, `single_agent` (arm, step limit, `hit_recursion_limit`, agent turns, tool calls by name, sub-questions, number of evidence IDs, `failed_searches`, tokens by part, latency) and `validation_round0`.
+- **Faithfulness metrics.** After the agent finishes, the citation checker judges the final answer once and logs it as `check_round0`. This check does not change the answer and is **not** in `budget_used` (its tokens are logged as `metrics_check_tokens`). The multi-agent arms log `check_round0` and `validation_round0` from `check_history[0]` and `draft_history[0]`, so the metrics are read the same way for all four arms.
+
+#### Running it
+
+```bash
+pip install -e ".[dev,google,reader,bench]"    # add kg for single_kg
+python scripts/try_single.py --variant single_nokg
+python scripts/try_single.py "question" --variant single_kg --limit 60 --cutoff 2025-05
+
+inspect eval astabench/sqa -T split=dev -T with_search_tools=false \
+  -T scorer_model=google/gemini-3.5-flash \
+  --solver src/litreview/pipeline/bench.py@answer -S variant=single_nokg -S recursion_limit=50 \
+  --limit 2 --max-samples 1
+```
+
+It needs the same `.env` keys as the multi-agent arms: the backbone's key, `S2_API_KEY` (strongly recommended; without it, searches are rate-limited), `CLOUDFLARE_API_TOKEN` and `COHERE_API_KEY` for passage retrieval, the judge model, and `NEO4J_PASSWORD` (plus `NEO4J_URI` if the graph is not local) for `single_kg`. Semantic Scholar allows 1 request per second per key across everyone using it, so do not run two evals on the same key at the same time.
+
+#### Files
+
+| File | Purpose |
+|---|---|
+| `src/litreview/single/prompts.py` | `ROLE_INSTRUCTIONS`, the merged system prompt (`build_system_prompt`), the final-answer instructions |
+| `src/litreview/single/session.py` | per-question state: sub-question IDs, papers found, evidence IDs, counters |
+| `src/litreview/single/tools.py` | the four tools, each wrapping the multi-agent code above |
+| `src/litreview/single/agent.py` | `SingleAgentRunner`: the ReAct loop, step-limit handling, the final structured call, validation and budget; `check` for the metrics-only check |
+| `src/litreview/single/README.md` | more detail |
+| `src/litreview/pipeline/bench.py` | `answer` accepts `single_kg` / `single_nokg` and `-S recursion_limit=N`; `run_single_answer`; round-0 logging for all arms |
+| `scripts/try_single.py` | run one question and print what the agent did |
+| `tests/single/` | offline tests: a scripted agent driving the real tools, and the real `create_react_agent` with a fake chat model |
+
+#### Status and remaining work
+
+| Step | Work | Status |
+|---|---|---|
+| B2 | Single agent and offline tests | done |
+| B2 | 2 SQA dev questions scored per single arm (live) | to do; needs `S2_API_KEY` and access to the KG |
+| B3 | All 100 SQA dev questions × 4 arms; tune `recursion_limit` so mean tokens per question are close to the multi-agent arms' | to do; needs the multi-agent dev numbers |
+| B4 | Git tag; SQA test × 4 arms; paired bootstrap (multi minus single, averaged over the two KG levels) | to do |
+
+---
+
 ## 7. Open decisions
 
 | Decision | Who | Status |
@@ -718,6 +835,8 @@ Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interva
 | Which extractor `extract_concepts` uses for overlay papers at run time | KG | open |
 | `max_evidence_tokens` | Writer | set during the dev pilot |
 | Gap notes in the final answer | Writer + team | currently off |
+| Single agent's `recursion_limit` | single agent + pipeline | open: placeholder 50. Tune on SQA dev so mean tokens per question are close to the multi-agent arms' (B3), then freeze |
+| How close "same budget" must be for RQ1 | whole team | open: the margin for token parity between single and multi arms (roadmap 4.3). Report tokens per question for every arm either way |
 
 ---
 
@@ -725,6 +844,7 @@ Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interva
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | B2: added the single-agent arms (`src/litreview/single/`): one `create_react_agent` with the multi-agent arms' tools (KG search, Semantic Scholar search, the Reader's `get_evidence`, the checker's judge as `verify_citation`) and every role's instructions merged into one prompt; its answer goes through the Writer's validator and `to_sqa_json`. `bench.py@answer` accepts `single_kg` / `single_nokg` and `-S recursion_limit`, and now logs `check_round0` and `validation_round0` for all four arms. Added `scripts/try_single.py` and `tests/single/`. Updated the contents, 1, 2, 3, 5.4, 6.5, 6.6 (new) and 7. |
 | 2026-12-16 | RQ2 test results: PFB test 267 × 2 (KG 0.0574 vs non-KG 0.0545, delta +0.0029, 95% CI [-0.0043, +0.0097]; specific +0.0385 [+0.0193, +0.0602]); LitSearch 597 × 2 (recall@20 +0.0157, 95% CI [-0.0157, +0.0469]). RQ2 not supported. Updated 6.5. |
 | 2026-12-16 | RQ2 status after A1–A3: added the `find_papers`/LitSearch solvers, request and planner caches, PFB adapter, and the validation results (66 queries per arm: 0.0569 non-KG vs 0.0574 KG; paired delta +0.0005, 95% CI [-0.013, +0.014]); depth fixed at 30. Updated 1 (RQ2 metric and benchmark table), 6.5 (status, graph note, RQ2 status), and 7 (caching decided, depth added). |
 | 2026-12-16 | A2: added the LitSearch task and scorer (`src/litreview/pipeline/litsearch.py`): 597 queries from Hugging Face, corpus-filtered recall@5 and recall@20, with specificity and query_set in the sample metadata. `--limit 5` runs scored for both arms (0.100 recall each); the 155 broad / 442 specific split was confirmed at load. Tests in `tests/pipeline/test_litsearch.py`. Updated 6.5. |
@@ -739,4 +859,3 @@ Paired over the 66 queries, KG minus non-KG is +0.0005 with a 95% normal interva
 | 2026-12-09 | Full 200k-paper graph built and imported; recorded its size, integrity checks and the builder fixes from the full run (6.3). |
 | 2026-11-30 | Added `kg_builder/` (offline S2ORC → Neo4j KG builder) as a standalone subproject; documented its graph and how the Graph agent should use it (6.3). |
 | 2026-11-30 | Added the Citation checker (`src/litreview/checker/`); `check_history` in `PipelineState`; documented it in 6.2. |
-
