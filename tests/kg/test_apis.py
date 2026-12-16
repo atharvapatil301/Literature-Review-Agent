@@ -88,6 +88,7 @@ def test_s2_batch_chunks_at_500_preserves_null_alignment():
 def test_s2_dates_prefers_publication_date_and_falls_back_to_year():
     def handler(req):
         assert req.url.params["fields"] == "corpusId,year,publicationDate"
+        assert json.loads(req.content)["ids"] == ["CorpusId:1", "CorpusId:2", "CorpusId:3"]
         return httpx.Response(200, json=[
             {"corpusId": 1, "publicationDate": "2024-03-15", "year": 2024},
             {"corpusId": 2, "publicationDate": None, "year": 2023},

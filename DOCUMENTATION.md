@@ -639,7 +639,7 @@ The harness is installed and its plumbing is verified. The pipeline skeleton is 
 
 **Install and access.**
 
-- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 236 tests pass and `tests/writer/test_renderer.py` stops skipping.
+- `pip install -e ".[bench]"` installs `astabench==0.5.4` and `inspect-ai 0.3.203`, and pins `httpx 0.28.1`. Run `python -m pytest` afterwards: 240 tests pass and `tests/writer/test_renderer.py` stops skipping.
 - Both datasets are gated. Accept <https://huggingface.co/datasets/allenai/asta-bench> and set `HF_TOKEN` and `HF_ACCESS_TOKEN` in `.env`. PaperFindingBench reads `HF_ACCESS_TOKEN`; the ScholarQA-CS2 rubrics read `HF_TOKEN`. PaperFindingBench scoring also downloads `tasks/paper_finder_bench/normalizer_reference.json` from the same repo, so a missing gate fails scoring, not just loading.
 - The judge model is set by the scorer, not by `--model`. Pin the ScholarQA-CS2 judge with `-T scorer_model=google/gemini-3.5-flash`: the task default `google/gemini-3-flash-preview` returns 404 on API v1 for our key, and the paper's `gemini-2.5-flash` is retired for new users. Inspect treats a 404 as retryable and makes 21 attempts with backoff, so a default ScholarQA-CS2 run sits idle instead of failing.
 

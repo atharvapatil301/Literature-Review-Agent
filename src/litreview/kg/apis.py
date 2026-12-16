@@ -167,7 +167,7 @@ class S2Client(_BaseClient):
                 "POST",
                 f"{S2_BASE}/paper/batch",
                 params={"fields": "corpusId,year,publicationDate"},
-                json={"ids": chunk},
+                json={"ids": [f"CorpusId:{cid}" for cid in chunk]},
             )
             if response is None or response.status_code != 200:
                 continue
