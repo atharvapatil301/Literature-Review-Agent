@@ -5,8 +5,11 @@ import json
 
 import pytest
 
-from litreview.pipeline.bench import parse_variant, run_answer, run_find_papers
-from litreview.schemas import CandidatePaper, SubQuestion
+from litreview.pipeline.bench import (
+    is_single, parse_variant, run_answer, run_find_papers, run_single_answer,
+)
+from litreview.schemas import CandidatePaper, CheckReport, CheckResult, SubQuestion
+from litreview.single import SingleAgentResult
 from tests.checker.mock_data import make_mock_draft
 
 
@@ -23,10 +26,55 @@ class FakeGraph:
 def test_parse_variant():
     assert parse_variant("multi_kg") is True
     assert parse_variant("multi_nokg") is False
-    with pytest.raises(NotImplementedError):
-        parse_variant("single_kg")
+    assert parse_variant("single_kg") is True
+    assert parse_variant("single_nokg") is False
+    assert is_single("single_kg") and not is_single("multi_kg")
     with pytest.raises(ValueError):
         parse_variant("multi")
+
+
+def _report(draft):
+    return CheckReport(query_id=draft.query_id, revision=0, check_results=[
+        CheckResult(claim_id="C1", label="supported")])
+
+
+def test_run_answer_logs_the_round0_draft_and_check():
+    draft = make_mock_draft()
+    graph = FakeGraph({"draft": draft, "draft_history": [draft], "check_history": [_report(draft)]})
+    _, metadata = asyncio.run(run_answer(graph, query="q", query_id="case_1"))
+    assert metadata["check_round0"]["check_results"][0]["label"] == "supported"
+    assert "invalid_reference_rate" in metadata["validation_round0"]
+
+
+class FakeRunner:
+    def __init__(self):
+        self.args = None
+
+    def run(self, query, query_id, insertion_date=None):
+        self.args = (query, query_id, insertion_date)
+        return SingleAgentResult(
+            draft=make_mock_draft(),
+            candidates=[CandidatePaper(corpus_id="1", title="P", sq_ids=["SQ1"])],
+            budget_used={"tokens": 900, "tool_calls": 4},
+            date_filter_counts={"kept": 1, "dropped": 0, "unknown": 0},
+            trace={"arm": "single_nokg", "hit_recursion_limit": False},
+        )
+
+    def check(self, draft):
+        return _report(draft)
+
+
+def test_run_single_answer_returns_sqa_json_and_the_same_log_keys():
+    runner = FakeRunner()
+    completion, metadata = asyncio.run(
+        run_single_answer(runner, query="q", query_id="case_1", insertion_date="2025-05"))
+    assert json.loads(completion)["sections"][0]["title"] == "Retrieval quality"
+    assert runner.args == ("q", "case_1", "2025-05")
+    assert metadata["budget_used"] == {"tokens": 900, "tool_calls": 4}
+    assert metadata["candidates"][0]["corpus_id"] == "1"
+    assert metadata["single_agent"]["arm"] == "single_nokg"
+    assert metadata["check_round0"]["check_results"][0]["label"] == "supported"
+    assert metadata["metrics_check_tokens"] == 0
 
 
 def test_run_answer_returns_sqa_json_and_log_metadata():
