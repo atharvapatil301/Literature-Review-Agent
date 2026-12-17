@@ -43,11 +43,12 @@ def boot(deltas: np.ndarray) -> tuple[float, float, float]:
     return float(deltas.mean()), float(lo), float(hi)
 
 
-def report(title: str, kg: dict, nokg: dict, group_of) -> None:
+def report(title: str, kg: dict, nokg: dict, group_of=None) -> None:
     ids = sorted(set(kg) & set(nokg))
     groups = defaultdict(list)
-    for sid in ids:
-        groups[group_of(sid, kg[sid][1])].append(sid)
+    if group_of:
+        for sid in ids:
+            groups[group_of(sid, kg[sid][1])].append(sid)
 
     print(f"\n{title}: {len(ids)} paired queries")
     for name in [None] + sorted(groups):
@@ -74,6 +75,10 @@ def main() -> None:
         _, nokg = load(args.nokg, None)
         report("PaperFindingBench (adjusted_f1_micro_avg)", kg, nokg,
                lambda sid, meta: sid.split("_")[0])
+    elif "sqa" in task:
+        _, kg = load(args.kg, "global_avg")
+        _, nokg = load(args.nokg, "global_avg")
+        report("ScholarQA-CS2 (global_avg)", kg, nokg)
     else:
         for metric in ("recall_at_5", "recall_at_20"):
             _, kg = load(args.kg, metric)
